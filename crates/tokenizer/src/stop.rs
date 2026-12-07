@@ -226,7 +226,7 @@ pub struct StopSequenceDecoder {
 }
 
 /// The span of a stream over which a decoder's string stops rest: a thought,
-/// from the `open` token up to and with the `close` token, that only
+/// behind the `open` token up to and with the `close` token, that only
 /// whitespace stands ahead of since the stream's start or the last close. An
 /// `open` token behind other text is text like any other.
 #[derive(Clone, Copy, Debug)]
@@ -245,11 +245,17 @@ struct Rest {
 
 impl Rest {
     /// Whether `token_id` falls within the span; the span ends behind its close.
+    /// An `open` token that opens it is not within it: its text, with any text
+    /// the decoder released ahead of it, meets the string stops, and the span
+    /// opens behind it.
     fn holds(&mut self, token_id: TokenIdType) -> bool {
-        if self.inside || (self.may_open && token_id == self.open) {
+        if self.inside {
             self.inside = token_id != self.close;
             self.may_open = !self.inside;
             return true;
+        }
+        if self.may_open && token_id == self.open {
+            self.inside = true;
         }
         false
     }
@@ -344,10 +350,11 @@ impl StopSequenceDecoder {
         }
     }
 
-    /// Lets the string stops rest between two token ids: from `open` up to and
-    /// with `close`, each token's text is released as it is decoded, with no
-    /// string stop matched in it and none of it held, and behind `close` the
-    /// string stops match again. The span is a thought that only whitespace
+    /// Lets the string stops rest between two token ids: behind `open` up to
+    /// and with `close`, each token's text is released as it is decoded, with
+    /// no string stop matched in it and none of it held, and behind `close` the
+    /// string stops match again; the text of `open`, with any text the decoder
+    /// released ahead of it, meets them. The span is a thought that only whitespace
     /// stands ahead of: it opens where the stream starts within it (`inside`,
     /// as [`reset`](Self::reset) restores it) or on an `open` token with no
     /// text but whitespace ahead of it since the stream's start or the last
@@ -490,8 +497,9 @@ impl StopSequenceDecoder {
         let resting = self.rest.as_mut().is_some_and(|rest| rest.holds(token_id));
         if resting && !hidden_stop && !visible_stop {
             // The token's text goes out as it is, as under no string stops.
-            // Whitespace held as the start of a stop when the span opens can
-            // no longer grow into one: it goes out ahead of the token's text.
+            // Text held as the start of a stop when the span opens, behind its
+            // opener, can no longer grow into one: it goes out ahead of the
+            // token's text.
             let before = out.len();
             let decoded = self.sequence.append_token_into(token_id, out)?;
             let origin = observe_atom(&mut self.decoded_bytes, &out[before..], atom);
@@ -949,6 +957,15 @@ mod tests {
         );
         assert_eq!(text, "  <|open|>");
         assert_eq!(fed(&mut decoder, &[1, 5000, 1]).0, Some(2));
+    }
+
+    #[test]
+    fn text_the_decoder_withholds_ahead_of_an_opener_meets_the_string_stops() {
+        // The decoder withholds a lone replacement character until the next
+        // token: the opener behind it releases both, and the stop matches.
+        let mut decoder = origin_decoder(StopSequenceConfig::default().with_stop_sequence("�"));
+        decoder.rest_string_stops_between(5004, 5000, true);
+        assert_eq!(fed(&mut decoder, &[5000, 5005, 5004, 1]).0, Some(2));
     }
 
     #[test]
