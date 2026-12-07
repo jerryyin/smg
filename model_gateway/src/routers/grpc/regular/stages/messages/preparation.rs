@@ -231,9 +231,7 @@ impl MessagePreparationStage {
                 ) == Some(false)
             },
             request.is_stream(),
-            spec.stop_sequences
-                .as_ref()
-                .is_some_and(|stop| !stop.is_empty()),
+            spec.stop_sequences.as_ref(),
             !matches!(tool_call_constraint, Ok(symphony::Prepared::None)),
             &tokenizer,
         );

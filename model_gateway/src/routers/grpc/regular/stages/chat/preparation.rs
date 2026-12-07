@@ -5,7 +5,7 @@ use std::sync::Arc;
 use axum::response::Response;
 use openai_protocol::{
     chat::ChatCompletionRequest,
-    common::{Tool, ToolChoice, ToolChoiceValue},
+    common::{ResponseFormat, Tool, ToolChoice, ToolChoiceValue},
     profile::ProviderProfile,
 };
 use tracing::{error, warn};
@@ -358,11 +358,9 @@ pub(crate) async fn prepare_chat_like(
                 ) == Some(false)
             },
             request.stream,
-            request.stop.as_ref().is_some_and(|stop| !stop.is_empty()),
+            request.stop.as_ref(),
             !matches!(tool_call_constraint, Ok(symphony::Prepared::None))
-                || request.response_format.is_some()
-                || request.regex.is_some()
-                || request.ebnf.is_some(),
+                || own_format_constrains(request),
             &tokenizer,
         );
         ctx.state.parser_names = Some(parser_names);
@@ -432,6 +430,17 @@ fn skips_special_tokens(
     } else {
         request.skip_special_tokens
     }
+}
+
+/// Whether the body's own format fields hold the output to a grammar: a
+/// `json_object`, `json_schema` or `structural_tag` response format, a `regex`
+/// or an `ebnf`. A `text` format holds it to nothing, as request building
+/// reads it (`response_format_constraint`): its request reads as one with no
+/// format.
+fn own_format_constrains(request: &ChatCompletionRequest) -> bool {
+    !matches!(request.response_format, None | Some(ResponseFormat::Text))
+        || request.regex.is_some()
+        || request.ebnf.is_some()
 }
 
 /// What the prepared set of the tools the template rendered keeps for its

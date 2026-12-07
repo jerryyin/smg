@@ -15,7 +15,7 @@ use ::symphony::formats::{json::required_calls_schema, table_for, table_for_card
 use axum::response::Response;
 use llm_tokenizer::{stop::StopSequenceDecoder, traits::Tokenizer};
 use openai_protocol::{
-    common::{Tool, ToolChoice},
+    common::{StringOrArray, Tool, ToolChoice},
     profile::ProviderProfile,
 };
 use smg_worker::identity::basic::Worker;
@@ -62,18 +62,20 @@ impl StopRest {
 }
 
 /// Where a request's string stops rest ([`StopRest`]), for a `streamed`
-/// request that carries a string stop (`string_stops`) and whose output can
-/// hold a thought: a table reads it whose thought opener and close are each one
-/// token of `tokenizer`, and the request did not turn thinking off, by a prompt
-/// that closed the thought or opened the answer or by its own word
-/// (`thinking_off`, read behind every other check). Whether the output starts
-/// inside the thought is the rule request building asks
-/// (`PromptThought::or_switch` over `switch`). `None` for every other request:
-/// its string stops match where they do. An unstreamed request keeps them on
-/// the engine: its collection reads the complete answer alone, so no stop of
-/// the router would end the engine's output. A `constrained` request keeps
-/// them there too: its constraint (a forced call, a response format, a `regex`
+/// request that carries a string stop (`stops`) and whose output can hold a
+/// thought: a table reads it whose thought opener and close are each one token
+/// of `tokenizer`, and the request did not turn thinking off, by a prompt that
+/// closed the thought or opened the answer or by its own word (`thinking_off`,
+/// read behind every other check). Whether the output starts inside the
+/// thought is the rule request building asks (`PromptThought::or_switch` over
+/// `switch`). `None` for every other request: its string stops match where
+/// they do. An unstreamed request keeps them on the engine: its collection
+/// reads the complete answer alone, so no stop of the router would end the
+/// engine's output. A `constrained` request keeps them there too: its
+/// constraint (a forced call, a response format other than `text`, a `regex`
 /// or an `ebnf`) decides whether the output writes the thought's close at all.
+/// So does a request with a stop that holds the opener's or the close's text:
+/// the span holds both markers, so the router would match that stop nowhere.
 #[expect(
     clippy::too_many_arguments,
     reason = "the reading, the prompt and its switch, what the request asks of the stream, its \
@@ -85,22 +87,29 @@ pub(crate) fn stop_rest(
     switch: bool,
     thinking_off: impl FnOnce() -> bool,
     streamed: bool,
-    string_stops: bool,
+    stops: Option<&StringOrArray>,
     constrained: bool,
     tokenizer: &Arc<dyn Tokenizer>,
 ) -> Option<StopRest> {
-    if !streamed || !string_stops || constrained {
+    let stops = stops.filter(|stops| !stops.is_empty())?;
+    if !streamed || constrained {
         return None;
     }
     let Some(Reading::Table(format, _)) = reading else {
         return None;
     };
+    let (open, close) = format.thought_opener_and_close()?;
+    if stops
+        .iter()
+        .any(|stop| stop.contains(open) || stop.contains(close))
+    {
+        return None;
+    }
     if prompt_thought.is_some_and(|thought| thought.closed || thought.answer_opened)
         || thinking_off()
     {
         return None;
     }
-    let (open, close) = format.thought_opener_and_close()?;
     Some(StopRest {
         open: tokenizer.token_to_id(open)?,
         close: tokenizer.token_to_id(close)?,
@@ -1752,9 +1761,9 @@ mod tests {
     /// closed the thought, and streams with a string stop. The output starts inside the thought
     /// where request building says so: a prompt that opened it, or the thinking switch where the
     /// prompt has no marker. Every other request's string stops match where they do: an
-    /// unstreamed request, under the legacy parsers, with no reader, or where a marker is no one
-    /// token of the served tokenizer. A streamed request with no string stop reads nothing: not
-    /// even its thinking switch.
+    /// unstreamed request, under the legacy parsers, with no reader, where a marker is no one
+    /// token of the served tokenizer, or where a stop holds a marker's text. A streamed request
+    /// with no string stop reads nothing: not even its thinking switch.
     #[test]
     fn the_string_stops_rest_in_the_thought_where_both_markers_are_one_token() {
         const NEW_TURN: &str = "<|im_start|>user\nhi<|im_end|>\n<|im_start|>assistant\n";
@@ -1777,7 +1786,7 @@ mod tests {
                         switch: bool,
                         off: bool,
                         streamed: bool,
-                        string_stops: bool,
+                        stops: Option<&StringOrArray>,
                         served: &Arc<dyn Tokenizer>| {
             let prepared = prepare(
                 &ctx,
@@ -1800,13 +1809,14 @@ mod tests {
                     off
                 },
                 streamed,
-                string_stops,
+                stops,
                 !matches!(prepared.constraint, Ok(symphony::Prepared::None)),
                 served,
             )
         };
+        let stop = chat.stop.as_ref();
         let rest = |prompt: &str, switch: bool, off: bool, served: &Arc<dyn Tokenizer>| {
-            rest_for(prompt, switch, off, true, true, served)
+            rest_for(prompt, switch, off, true, stop, served)
         };
         let span = |inside| {
             Some(StopRest {
@@ -1841,14 +1851,22 @@ mod tests {
                 None,
                 "markers that are no one token of the served tokenizer"
             );
+            for marker in ["</think>", "<think>", "</think>\n\n"] {
+                let stops = StringOrArray::Array(vec!["STOP".to_string(), marker.to_string()]);
+                assert_eq!(
+                    rest_for(PROMPT, switch, false, true, Some(&stops), &tokenizer),
+                    None,
+                    "a stop that holds a marker's text matches it on the engine: {marker:?}"
+                );
+            }
             assert_eq!(
-                rest_for(PROMPT, switch, false, false, true, &tokenizer),
+                rest_for(PROMPT, switch, false, false, stop, &tokenizer),
                 None,
                 "an unstreamed request keeps its string stops on the engine"
             );
             let reads = switch_reads.get();
             assert_eq!(
-                rest_for(PROMPT, switch, false, true, false, &tokenizer),
+                rest_for(PROMPT, switch, false, true, None, &tokenizer),
                 None,
                 "a streamed request with no string stop"
             );
@@ -1864,7 +1882,7 @@ mod tests {
                     switch,
                     || false,
                     true,
-                    true,
+                    stop,
                     false,
                     &tokenizer
                 ),
@@ -1872,7 +1890,7 @@ mod tests {
                 "the legacy parsers"
             );
             assert_eq!(
-                stop_rest(None, None, switch, || false, true, true, false, &tokenizer),
+                stop_rest(None, None, switch, || false, true, stop, false, &tokenizer),
                 None,
                 "no reader"
             );
@@ -1917,7 +1935,7 @@ mod tests {
                 true,
                 || false,
                 true,
-                true,
+                forced.stop.as_ref(),
                 constrained,
                 &tokenizer
             ),
