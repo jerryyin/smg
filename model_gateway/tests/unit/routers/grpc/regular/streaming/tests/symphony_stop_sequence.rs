@@ -666,8 +666,21 @@ const STOP: &str = "STOP";
 const THOUGHT: &str = "weigh the STOP sign";
 
 fn thought_output() -> Vec<u32> {
-    let text = format!("{THOUGHT}</think>Hello {STOP} and more");
-    let ids = llm_tokenizer::traits::Encoder::encode(&Marked::default(), &text, false)
+    marked_ids(&format!("{THOUGHT}</think>Hello {STOP} and more"))
+}
+
+/// A second thought right behind the first, as a Qwen3 output may write: only whitespace stands
+/// between the first close and the second opener, and the second thought holds the stop too.
+const SECOND_THOUGHT: &str = "STOP again";
+
+fn two_thoughts_output() -> Vec<u32> {
+    marked_ids(&format!(
+        "{THOUGHT}</think>\n\n<think>\n{SECOND_THOUGHT}\n</think>Hello {STOP} and more"
+    ))
+}
+
+fn marked_ids(text: &str) -> Vec<u32> {
+    let ids = llm_tokenizer::traits::Encoder::encode(&Marked::default(), text, false)
         .expect("ids")
         .token_ids()
         .to_vec();
@@ -695,23 +708,32 @@ fn chat_of_the_thought(span: Option<StopRest>) -> ChatResponseSpec {
 }
 
 /// What a client reads of the thought and the answer, and the finish reason, for `span`: where
-/// the stop rests in the thought, the whole thought, and the answer cut at the stop; where it
+/// the stop rests in the thought, the whole `thought`, and the answer cut at the stop; where it
 /// does not, the stop ends the output inside the thought.
-fn expected_reading(span: Option<StopRest>) -> (&'static str, &'static str) {
+fn expected_reading(span: Option<StopRest>, thought: &str) -> (&str, &'static str) {
     match span {
-        Some(_) => (THOUGHT, "Hello"),
+        Some(_) => (thought, "Hello"),
         None => ("weigh the", ""),
     }
 }
 
 /// A string stop of the request's inside the thought rests there where the thought's span is
 /// set, as a streamed request's is: every decoder of the stream lets the stop rest, so the client
-/// reads the whole thought and the answer cut at the stop. Without the span the stop ends the
-/// output inside the thought.
+/// reads the whole thought and the answer cut at the stop, a second thought right behind the
+/// first alike. Without the span the stop ends the output inside the thought.
 #[tokio::test]
 async fn a_streamed_chat_reads_a_stop_inside_the_thought_as_thought_where_its_span_is_set() {
-    for span in spans() {
-        let output = thought_output();
+    let outputs = [
+        (thought_output(), THOUGHT.to_string()),
+        (
+            two_thoughts_output(),
+            format!("{THOUGHT}\n{SECOND_THOUGHT}"),
+        ),
+    ];
+    for (span, (output, whole)) in spans()
+        .into_iter()
+        .flat_map(|span| outputs.iter().map(move |output| (span, output)))
+    {
         let (head, tail) = output.split_at(4);
         let frames = vec![
             chunk_of_ids(0, head.to_vec()),
@@ -739,16 +761,16 @@ async fn a_streamed_chat_reads_a_stop_inside_the_thought_as_thought_where_its_sp
             result.is_ok(),
             "{span:?}: the stream ends whole: {result:?}"
         );
-        let (thought, answer) = expected_reading(span);
+        let (thought, answer) = expected_reading(span, whole);
         assert_eq!(
             chat_text(&events, 0, "reasoning_content").trim(),
             thought,
-            "{span:?}: the thought"
+            "{span:?} {whole:?}: the thought"
         );
         assert_eq!(
             chat_text(&events, 0, "content").trim(),
             answer,
-            "{span:?}: the answer"
+            "{span:?} {whole:?}: the answer"
         );
         let finish = events
             .iter()
@@ -803,7 +825,7 @@ async fn a_streamed_message_reads_a_stop_inside_the_thought_as_thought_where_its
                 .filter_map(|(_, _, body)| body.as_str())
                 .collect()
         };
-        let (thought, answer) = expected_reading(span);
+        let (thought, answer) = expected_reading(span, THOUGHT);
         assert_eq!(text_of("thinking").trim(), thought, "{span:?}: the thought");
         assert_eq!(text_of("text").trim(), answer, "{span:?}: the answer");
         let (_, stop_reason, stop_sequence) = streamed_input(&events);
