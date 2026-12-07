@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use ::symphony::formats::{json::required_calls_schema, table_for, table_for_card, Table};
 use axum::response::Response;
-use llm_tokenizer::traits::Tokenizer;
+use llm_tokenizer::{stop::StopSequenceDecoder, traits::Tokenizer};
 use openai_protocol::{
     common::{Tool, ToolChoice},
     profile::ProviderProfile,
@@ -37,6 +37,68 @@ use crate::{
         },
     },
 };
+
+/// Where a request's string stops rest: between the two markers of the
+/// thought its output can hold, as token ids of the served tokenizer
+/// (`StopSequenceDecoder::rest_string_stops_between`). No engine matches a
+/// stop around a thought, so request building takes the string stops off the
+/// worker request where one is set, and the router alone matches them
+/// ([`stop_rest`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct StopRest {
+    /// The thought's opener.
+    pub open: u32,
+    /// The thought's close.
+    pub close: u32,
+    /// The prompt leaves the model inside the thought.
+    pub inside: bool,
+}
+
+impl StopRest {
+    /// Lets `decoder`'s string stops rest where this says.
+    pub(crate) fn rest(self, decoder: &mut StopSequenceDecoder) {
+        decoder.rest_string_stops_between(self.open, self.close, self.inside);
+    }
+}
+
+/// Where a request's string stops rest ([`StopRest`]), for a `streamed`
+/// request that carries a string stop (`string_stops`) and whose output can
+/// hold a thought: a table reads it whose thought opener and close are each one
+/// token of `tokenizer`, and the request did not turn thinking off, by a prompt
+/// that closed the thought or opened the answer or by its own word
+/// (`thinking_off`, read behind every other check). Whether the output starts
+/// inside the thought is the rule request building asks
+/// (`PromptThought::or_switch` over `switch`). `None` for every other request:
+/// its string stops match where they do. An unstreamed request keeps them on
+/// the engine: its collection reads the complete answer alone, so no stop of
+/// the router would end the engine's output.
+pub(crate) fn stop_rest(
+    reading: Option<&Reading>,
+    prompt_thought: PromptReplay,
+    switch: bool,
+    thinking_off: impl FnOnce() -> bool,
+    streamed: bool,
+    string_stops: bool,
+    tokenizer: &Arc<dyn Tokenizer>,
+) -> Option<StopRest> {
+    if !streamed || !string_stops {
+        return None;
+    }
+    let Some(Reading::Table(format, _)) = reading else {
+        return None;
+    };
+    if prompt_thought.is_some_and(|thought| thought.closed || thought.answer_opened)
+        || thinking_off()
+    {
+        return None;
+    }
+    let (open, close) = format.thought_opener_and_close()?;
+    Some(StopRest {
+        open: tokenizer.token_to_id(open)?,
+        close: tokenizer.token_to_id(close)?,
+        inside: prompt_thought.map_or(switch, |thought| thought.or_switch(|| switch)),
+    })
+}
 
 /// What preparation found for the response.
 pub(crate) struct Prepared {
@@ -1673,6 +1735,137 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// Where a request's string stops rest: between the thought's two markers, as ids of the
+    /// served tokenizer, where the table that reads the response names both and each is one
+    /// token, and the request did not turn thinking off, by its own word or by a prompt that
+    /// closed the thought, and streams with a string stop. The output starts inside the thought
+    /// where request building says so: a prompt that opened it, or the thinking switch where the
+    /// prompt has no marker. Every other request's string stops match where they do: an
+    /// unstreamed request, under the legacy parsers, with no reader, or where a marker is no one
+    /// token of the served tokenizer. A streamed request with no string stop reads nothing: not
+    /// even its thinking switch.
+    #[test]
+    fn the_string_stops_rest_in_the_thought_where_both_markers_are_one_token() {
+        const NEW_TURN: &str = "<|im_start|>user\nhi<|im_end|>\n<|im_start|>assistant\n";
+        const CLOSED: &str =
+            "<|im_start|>user\nhi<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n";
+        let tokenizer = hiding(&["<think>", "</think>"]);
+        let no_markers = hiding(&[]);
+        let switch_reads = std::cell::Cell::new(0_usize);
+        let chat: Arc<ChatCompletionRequest> = Arc::new(
+            serde_json::from_value(json!({
+                "model": SERVED, "messages": [{"role": "user", "content": "hi"}],
+                "stop": ["STOP"],
+            }))
+            .expect("chat request"),
+        );
+        let mut ctx =
+            RequestContext::for_chat(Arc::clone(&chat), None, SERVED.into(), pool("qwen3", None));
+        ctx.state.parser = Some(ParserChoice::Symphony);
+        let rest_for = |prompt: &str,
+                        switch: bool,
+                        off: bool,
+                        streamed: bool,
+                        string_stops: bool,
+                        served: &Arc<dyn Tokenizer>| {
+            let prepared = prepare(
+                &ctx,
+                Asks::Chat(&chat),
+                &[],
+                None,
+                prompt,
+                switch,
+                &tokenizer,
+                "test",
+            )
+            .map_err(|response| response.status())
+            .expect("nothing refused");
+            stop_rest(
+                prepared.reading.as_ref(),
+                prepared.prompt_thought,
+                switch,
+                || {
+                    switch_reads.set(switch_reads.get() + 1);
+                    off
+                },
+                streamed,
+                string_stops,
+                served,
+            )
+        };
+        let rest = |prompt: &str, switch: bool, off: bool, served: &Arc<dyn Tokenizer>| {
+            rest_for(prompt, switch, off, true, true, served)
+        };
+        let span = |inside| {
+            Some(StopRest {
+                open: 1,
+                close: 2,
+                inside,
+            })
+        };
+        for switch in [true, false] {
+            assert_eq!(
+                rest(PROMPT, switch, false, &tokenizer),
+                span(true),
+                "the prompt opened the thought, the switch {switch}"
+            );
+            assert_eq!(
+                rest(NEW_TURN, switch, false, &tokenizer),
+                span(switch),
+                "no marker: the switch decides"
+            );
+            assert_eq!(
+                rest(PROMPT, switch, true, &tokenizer),
+                None,
+                "thinking off by the request's word"
+            );
+            assert_eq!(
+                rest(CLOSED, switch, false, &tokenizer),
+                None,
+                "the prompt closed the thought"
+            );
+            assert_eq!(
+                rest(PROMPT, switch, false, &no_markers),
+                None,
+                "markers that are no one token of the served tokenizer"
+            );
+            assert_eq!(
+                rest_for(PROMPT, switch, false, false, true, &tokenizer),
+                None,
+                "an unstreamed request keeps its string stops on the engine"
+            );
+            let reads = switch_reads.get();
+            assert_eq!(
+                rest_for(PROMPT, switch, false, true, false, &tokenizer),
+                None,
+                "a streamed request with no string stop"
+            );
+            assert_eq!(
+                switch_reads.get(),
+                reads,
+                "a request with no string stop reads no thinking switch"
+            );
+            assert_eq!(
+                stop_rest(
+                    Some(&Reading::Legacy),
+                    None,
+                    switch,
+                    || false,
+                    true,
+                    true,
+                    &tokenizer
+                ),
+                None,
+                "the legacy parsers"
+            );
+            assert_eq!(
+                stop_rest(None, None, switch, || false, true, true, &tokenizer),
+                None,
+                "no reader"
+            );
         }
     }
 

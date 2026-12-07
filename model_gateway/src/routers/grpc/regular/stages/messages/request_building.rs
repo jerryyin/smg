@@ -210,6 +210,7 @@ impl BuildStage for MessageRequestBuildingStage {
             .as_ref()
             .and_then(|workers| selection_context_length(workers, &ctx.input.model_id));
         spec.symphony = assignment;
+        spec.stop_rest = ctx.state.response.stop_rest;
         spec.parser_names.clone_from(&ctx.state.parser_names);
         Ok(BuildOutput {
             plan,

@@ -150,6 +150,7 @@ async fn stream_bytes(scenario: &MessagesScenario) -> Vec<u8> {
             span: Span::none(),
             marked: Arc::default(),
         }),
+        stop_rest: None,
         first_tool_call_only: false,
         parser_names: None,
     };

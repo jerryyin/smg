@@ -1662,6 +1662,16 @@ impl Format {
         Grammar::Sequence(elements)
     }
 
+    /// The thought's opener and its close as the table writes them: the marker that opens the
+    /// thought and the first close the layout names ([`Self::thought_markers`]). `None` for a
+    /// table without a thought and for one whose thought closes only into the calls, its close
+    /// being their way in.
+    pub fn thought_opener_and_close(&self) -> Option<(&str, &str)> {
+        let reasoning = self.state_emitting(Emits::Reasoning)?;
+        let (open, closes) = self.thought_markers(reasoning)?;
+        Some((open, *closes.first()?))
+    }
+
     /// The thought's opener and its close, where a row leads from the turn's own state, where the
     /// output starts, into the thought: the model may open the thought itself.
     fn thought_from_the_turn_start(&self) -> Option<(&str, &str)> {
@@ -4167,6 +4177,20 @@ mod tests {
     /// A ChatML turn up to the assistant's opener, the user asking for the weather.
     const CHATML_TURN: &str =
         "<|im_start|>user\nWeather in Paris?<|im_end|>\n<|im_start|>assistant\n";
+
+    #[test]
+    fn a_table_names_its_thoughts_opener_and_close_and_one_without_a_thought_none() {
+        assert_eq!(
+            formats::Table::Qwen3Tagged
+                .format()
+                .thought_opener_and_close(),
+            Some(("<think>", "</think>"))
+        );
+        assert_eq!(
+            formats::Table::Json.format().thought_opener_and_close(),
+            None
+        );
+    }
 
     #[test]
     fn the_prompts_replay_says_whether_the_thought_is_open_wherever_the_prompt_ends() {

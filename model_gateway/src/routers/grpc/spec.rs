@@ -19,7 +19,10 @@ use openai_protocol::{
 };
 
 use crate::routers::grpc::{
-    regular::{stages::decisions::scoring::DecisionScoring, symphony::Assignment},
+    regular::{
+        stages::{decisions::scoring::DecisionScoring, reading::StopRest},
+        symphony::Assignment,
+    },
     utils::Names,
     wire::Wire,
 };
@@ -126,6 +129,9 @@ pub(crate) struct ChatResponseSpec {
     /// Set by request building when Symphony reads the response (`regular::symphony`):
     /// the table, and the part of the rendered prompt the engine replays.
     pub symphony: Option<Assignment>,
+    /// Where the string stops rest around a thought (`reading::stop_rest`), as
+    /// preparation set it: every decoder of the response lets them rest there.
+    pub stop_rest: Option<StopRest>,
     /// The parser names the request's preparation resolved once from the model's
     /// cards (`ProcessingState::parser_names`), handed on by request building for
     /// the response's two readers (the reasoning parser's and the tool-call
@@ -216,6 +222,7 @@ impl ChatResponseSpec {
             image_tokens: None,
             reasoning_in_prefill: false,
             symphony: None,
+            stop_rest: None,
             parser_names: None,
         }
     }
@@ -276,6 +283,9 @@ pub(crate) struct MessagesResponseSpec {
     pub stop_sequences: Option<StringOrArray>,
     /// Symphony's assignment when a table reads the message (see `regular::symphony`).
     pub symphony: Option<Assignment>,
+    /// Where the string stops rest around a thought (`reading::stop_rest`), as
+    /// preparation set it: every decoder of the response lets them rest there.
+    pub stop_rest: Option<StopRest>,
     /// `disable_parallel_tool_use: true`: only the first tool call is
     /// returned.
     pub first_tool_call_only: bool,
@@ -350,6 +360,7 @@ impl MessagesResponseSpec {
             chat_tools: tools.chat_tools,
             stop_sequences: request.stop_sequences.clone().map(StringOrArray::Array),
             symphony: None,
+            stop_rest: None,
             first_tool_call_only: request.disables_parallel_tool_use(),
             parser_names: None,
         }

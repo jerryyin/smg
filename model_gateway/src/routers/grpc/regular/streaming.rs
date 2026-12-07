@@ -67,6 +67,7 @@ use crate::{
                 ProtoGenerateComplete, ProtoGenerateResponse, ProtoGenerateStreamChunk,
                 ProtoInputLogProbs, ProtoOutputLogProbs, ProtoResponseVariant, ProtoStream,
             },
+            regular::stages::reading::StopRest,
             spec::{
                 ChatResponseSpec, CompletionResponseSpec, GenerateResponseSpec,
                 MessagesResponseSpec,
@@ -3755,6 +3756,8 @@ struct ChatStream<'a> {
     tokenizer: Arc<dyn Tokenizer>,
     /// The request's stop rules, built once; each choice's decoder copies them.
     stop_rules: StopRules,
+    /// Where the string stops rest around a thought (`reading::stop_rest`).
+    stop_rest: Option<StopRest>,
     skip_special_tokens: bool,
     pd_timing: Option<context::PdTiming>,
 
@@ -3942,6 +3945,7 @@ impl<'a> ChatStream<'a> {
             think_in_prefill: tokenizer.think_in_prefill(),
             tokenizer,
             stop_rules,
+            stop_rest: spec.stop_rest,
             skip_special_tokens,
             pd_timing,
             start_time,
@@ -4337,11 +4341,15 @@ impl<'a> ChatStream<'a> {
             ..
         } = &mut self.choices[index as usize];
         let stop_decoder = stop_decoder.get_or_insert_with(|| {
-            StopSequenceDecoder::with_rules(
+            let mut decoder = StopSequenceDecoder::with_rules(
                 self.tokenizer.clone(),
                 self.stop_rules.clone(),
                 self.skip_special_tokens,
-            )
+            );
+            if let Some(rest) = self.stop_rest {
+                rest.rest(&mut decoder);
+            }
+            decoder
         });
 
         // Process tokens through stop decoder: Symphony's reader takes
@@ -5677,7 +5685,7 @@ impl<'a> MessagesStream<'a> {
         let has_tools = spec.has_tools;
 
         // Stop decoder
-        let stop_decoder = {
+        let mut stop_decoder = {
             let (ref stop, ref stop_token_ids, skip_special_tokens, no_stop_trim, ignore_eos) =
                 stop_params;
             utils::create_stop_decoder(
@@ -5689,6 +5697,9 @@ impl<'a> MessagesStream<'a> {
                 ignore_eos,
             )
         };
+        if let Some(rest) = spec.stop_rest {
+            rest.rest(&mut stop_decoder);
+        }
 
         // The request's parser names as its preparation resolved them (the spec carries
         // them); resolved here only where the spec carries none.

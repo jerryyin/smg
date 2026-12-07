@@ -362,6 +362,7 @@ impl StreamBench {
             chat_tools: Vec::new().into(),
             stop_sequences: None,
             symphony: None,
+            stop_rest: None,
             first_tool_call_only: false,
             parser_names: None,
         };

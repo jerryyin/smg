@@ -960,6 +960,7 @@ pub(super) fn assigned_message(
             span: Span::none(),
             marked: Arc::default(),
         }),
+        stop_rest: None,
         parser_names: None,
     }
 }

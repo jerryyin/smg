@@ -944,6 +944,7 @@ pub(crate) fn messages_spec(thinking: bool) -> MessagesResponseSpec {
         chat_tools: Vec::new().into(),
         stop_sequences: None,
         symphony: None,
+        stop_rest: None,
         first_tool_call_only: false,
         parser_names: None,
     }
@@ -2500,6 +2501,7 @@ async fn messages_stream_stop_reason_follows_what_the_engine_matched() {
             chat_tools: Vec::new().into(),
             stop_sequences: Some(StringOrArray::Array(vec!["###".to_string()])),
             symphony: None,
+            stop_rest: None,
             first_tool_call_only: false,
             parser_names: None,
         };
@@ -2874,6 +2876,7 @@ async fn messages_blocks_and_inputs(
         chat_tools: chat_spec(true).tools.unwrap(),
         stop_sequences: None,
         symphony: None,
+        stop_rest: None,
         first_tool_call_only: false,
         parser_names: None,
     };

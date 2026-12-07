@@ -311,6 +311,13 @@ pub(crate) async fn prepare_chat_like(
         // the choice lets the model call, dynamic tools declared on messages
         // included (see `ChatCompletionRequest::callable_tools`).
         let constraint_tools = request.callable_tools_for(provider);
+        let switch = utils::chat_reasoning_starts_in_rendered_prefill_for(
+            request,
+            provider,
+            processed_messages.generation_prompt,
+            processed_messages.continued_final_message,
+            tokenizer.as_ref(),
+        );
         // All of it, and whether the decoder keeps the special tokens the
         // reader needs, is decided as for a Messages request
         // (`reading::prepare`). Only the chat stage chooses a parser:
@@ -333,16 +340,27 @@ pub(crate) async fn prepare_chat_like(
                 &constraint_tools,
             ),
             &processed_messages.text,
-            utils::chat_reasoning_starts_in_rendered_prefill_for(
-                request,
-                provider,
-                processed_messages.generation_prompt,
-                processed_messages.continued_final_message,
-                tokenizer.as_ref(),
-            ),
+            switch,
             &tokenizer,
             "ChatPreparationStage::execute",
         )?;
+        let stop_rest = reading::stop_rest(
+            reading.as_ref(),
+            prompt_thought,
+            switch,
+            || {
+                utils::resolve_user_thinking(
+                    request.chat_template_kwargs.as_ref(),
+                    request.effective_reasoning_effort(),
+                    request.thinking_toggle(),
+                    tokenizer.as_ref(),
+                    provider,
+                ) == Some(false)
+            },
+            request.stream,
+            request.stop.as_ref().is_some_and(|stop| !stop.is_empty()),
+            &tokenizer,
+        );
         ctx.state.parser_names = Some(parser_names);
         ctx.state.prompt_thought = Some(prompt_thought);
         ctx.state.reading = reading;
@@ -355,7 +373,7 @@ pub(crate) async fn prepare_chat_like(
         );
 
         // Step 5: Create stop sequence decoder (build once, reuse in non-stream)
-        let stop_decoder = utils::create_stop_decoder(
+        let mut stop_decoder = utils::create_stop_decoder(
             &tokenizer,
             request.stop.as_ref(),
             request.stop_token_ids.as_ref(),
@@ -363,6 +381,10 @@ pub(crate) async fn prepare_chat_like(
             request.no_stop_trim,
             request.ignore_eos,
         );
+        if let Some(rest) = stop_rest {
+            rest.rest(&mut stop_decoder);
+        }
+        ctx.state.response.stop_rest = stop_rest;
 
         // Store the intermediate + decoder + derived skip_special_tokens on
         // ctx (PreparationOutput is consumed by request_building before
