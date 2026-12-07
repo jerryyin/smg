@@ -359,6 +359,10 @@ pub(crate) async fn prepare_chat_like(
             },
             request.stream,
             request.stop.as_ref().is_some_and(|stop| !stop.is_empty()),
+            !matches!(tool_call_constraint, Ok(symphony::Prepared::None))
+                || request.response_format.is_some()
+                || request.regex.is_some()
+                || request.ebnf.is_some(),
             &tokenizer,
         );
         ctx.state.parser_names = Some(parser_names);

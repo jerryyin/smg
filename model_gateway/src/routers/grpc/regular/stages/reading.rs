@@ -71,7 +71,14 @@ impl StopRest {
 /// (`PromptThought::or_switch` over `switch`). `None` for every other request:
 /// its string stops match where they do. An unstreamed request keeps them on
 /// the engine: its collection reads the complete answer alone, so no stop of
-/// the router would end the engine's output.
+/// the router would end the engine's output. A `constrained` request keeps
+/// them there too: its constraint (a forced call, a response format, a `regex`
+/// or an `ebnf`) decides whether the output writes the thought's close at all.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the reading, the prompt and its switch, what the request asks of the stream, its \
+              stops and its output, and the served tokenizer"
+)]
 pub(crate) fn stop_rest(
     reading: Option<&Reading>,
     prompt_thought: PromptReplay,
@@ -79,9 +86,10 @@ pub(crate) fn stop_rest(
     thinking_off: impl FnOnce() -> bool,
     streamed: bool,
     string_stops: bool,
+    constrained: bool,
     tokenizer: &Arc<dyn Tokenizer>,
 ) -> Option<StopRest> {
-    if !streamed || !string_stops {
+    if !streamed || !string_stops || constrained {
         return None;
     }
     let Some(Reading::Table(format, _)) = reading else {
@@ -1793,6 +1801,7 @@ mod tests {
                 },
                 streamed,
                 string_stops,
+                !matches!(prepared.constraint, Ok(symphony::Prepared::None)),
                 served,
             )
         };
@@ -1856,17 +1865,65 @@ mod tests {
                     || false,
                     true,
                     true,
+                    false,
                     &tokenizer
                 ),
                 None,
                 "the legacy parsers"
             );
             assert_eq!(
-                stop_rest(None, None, switch, || false, true, true, &tokenizer),
+                stop_rest(None, None, switch, || false, true, true, false, &tokenizer),
                 None,
                 "no reader"
             );
         }
+        // A forced call is a constraint: whether its output writes the thought's close is the
+        // constraint's to decide, so its string stops stay on the engine.
+        let forced: Arc<ChatCompletionRequest> = Arc::new(
+            serde_json::from_value(json!({
+                "model": SERVED, "messages": [{"role": "user", "content": "hi"}],
+                "stop": ["STOP"], "stream": true, "tool_choice": "required",
+                "tools": [{"type": "function", "function": {"name": "lookup",
+                    "parameters": {"type": "object", "properties": {"q": {"type": "string"}}}}}],
+            }))
+            .expect("forced chat request"),
+        );
+        let tools = forced.tools.clone().expect("the forced request's tools");
+        let mut forced_ctx = RequestContext::for_chat(
+            Arc::clone(&forced),
+            None,
+            SERVED.into(),
+            pool("qwen3", None),
+        );
+        forced_ctx.state.parser = Some(ParserChoice::Symphony);
+        let prepared = prepare(
+            &forced_ctx,
+            Asks::Chat(&forced),
+            &tools,
+            None,
+            PROMPT,
+            true,
+            &tokenizer,
+            "test",
+        )
+        .map_err(|response| response.status())
+        .expect("nothing refused");
+        let constrained = !matches!(prepared.constraint, Ok(symphony::Prepared::None));
+        assert!(constrained, "a forced call is a constraint");
+        assert_eq!(
+            stop_rest(
+                prepared.reading.as_ref(),
+                prepared.prompt_thought,
+                true,
+                || false,
+                true,
+                true,
+                constrained,
+                &tokenizer
+            ),
+            None,
+            "a forced call keeps its string stops on the engine"
+        );
     }
 
     /// A prompt that closed the thought itself overrules a thinking switch that says the model

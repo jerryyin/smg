@@ -1663,13 +1663,27 @@ impl Format {
     }
 
     /// The thought's opener and its close as the table writes them: the marker that opens the
-    /// thought and the first close the layout names ([`Self::thought_markers`]). `None` for a
-    /// table without a thought and for one whose thought closes only into the calls, its close
-    /// being their way in.
+    /// thought and the close the layout names ([`Self::thought_markers`]), where that close is
+    /// the one way out of the thought: every row out of it that does not end the output stands
+    /// on it. `None` for a table without a thought, for one whose thought closes only into the
+    /// calls, its close being their way in, and for one whose thought has another way out (a
+    /// second close, or a row straight into a call).
     pub fn thought_opener_and_close(&self) -> Option<(&str, &str)> {
         let reasoning = self.state_emitting(Emits::Reasoning)?;
         let (open, closes) = self.thought_markers(reasoning)?;
-        Some((open, *closes.first()?))
+        let &[close] = closes.as_slice() else {
+            return None;
+        };
+        let turn_close = self.turn_close();
+        self.transitions()
+            .all(|(source, on, target)| {
+                source != reasoning
+                    || target == reasoning
+                    || Some(on) == turn_close
+                    || self.stops(on)
+                    || self.terminal_text(on) == close
+            })
+            .then_some((open, close))
     }
 
     /// The thought's opener and its close, where a row leads from the turn's own state, where the
@@ -4190,6 +4204,10 @@ mod tests {
             formats::Table::Json.format().thought_opener_and_close(),
             None
         );
+        // A thought with a row straight into the calls beside its close has another way out.
+        for table in [formats::Table::KimiK2, formats::Table::MinimaxM3] {
+            assert_eq!(table.format().thought_opener_and_close(), None, "{table:?}");
+        }
     }
 
     #[test]

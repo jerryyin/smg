@@ -234,6 +234,7 @@ impl MessagePreparationStage {
             spec.stop_sequences
                 .as_ref()
                 .is_some_and(|stop| !stop.is_empty()),
+            !matches!(tool_call_constraint, Ok(symphony::Prepared::None)),
             &tokenizer,
         );
         ctx.state.parser_names = Some(parser_names);
