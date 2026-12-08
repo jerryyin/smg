@@ -91,7 +91,7 @@ Its clients' frames state both facts and each request's key, and it decides ever
 
 `stating_tenants` and `stating_priorities` are said of every request the host places, under any plan.
 A pair's request and an encode request state their tenant and their band too, and a `pd-pair` or an `epd` binding matches by them.
-Neither the SMG gateway nor the standalone service says `stating_hosts` in this build.
+The SMG gateway says `stating_hosts` where its Kubernetes discovery names a router selector (`--router-selector`), and the standalone service does not say it.
 
 `asking_by_placing_calls` is a sum.
 It says each word the placing calls keep with nothing more asked of their host.

@@ -478,8 +478,12 @@ A load limit passes one request at a time where the room holds it.
 
 A program that links the library states its count: [What a host says on its catalog](extending.md#what-a-host-says-on-its-catalog) has the call.
 A host that states no count is one host alone: `auto` reads the whole there, and the host says so in one line at a document's start.
-An SMG gateway states no count in this build, so it is one host alone, under its own spec and under one that a controller pushes.
 The standalone service takes the word and judges at the whole share, as it does under a number, and says no such line.
+
+An SMG gateway states its count where its Kubernetes discovery names a router selector (`--router-selector`).
+It counts the router pods under that selector that have not ended, its own among them.
+Its `/readiness` then answers 503 until a first count is in force, where an admission that a binding names follows the count.
+Any other gateway states none, so it is one host alone: one with no router selector, and one under a controller's address.
 
 Under `enforce` the engine holds a request of a held band that finds no room.
 A load limit is crossed, its part does not fit, or a ticket of its model waits ahead.

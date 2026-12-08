@@ -412,7 +412,7 @@ The engine writes them as text at each scrape, with the admissions' families (`I
 
 - `smg_policy_hosts` is the count of hosts that the host last stated to its engine, and 0 while it has stated none.
   An admission's `share: auto` divides by it.
-  An SMG gateway states none in this build, so the gauge reads 0 there.
+  An SMG gateway states its count under a router selector (`--router-selector`), and none anywhere else.
 
 - `smg_policy_spec_apply_total{result}` counts the specs the engine was handed.
   `applied` counts each spec it put in force, the spec of its start among them.
