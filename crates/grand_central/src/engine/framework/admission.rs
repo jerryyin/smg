@@ -317,7 +317,7 @@ use std::{
 use arc_swap::ArcSwap;
 use parking_lot::Mutex;
 use rustc_hash::{FxHashMap, FxHashSet};
-use smg_worker::{identity::basic::Worker, load::state::LoadSnapshot};
+use smg_worker::{identity::basic::Worker, load::state::LoadSnapshot, worker::WorkerLoadResponse};
 
 use super::{
     limits::{self, Limit},
@@ -1400,6 +1400,14 @@ fn object(worker: &Arc<dyn Worker>) -> *const () {
     Arc::as_ptr(worker).cast()
 }
 
+/// A worker's report by where it stands in memory: what tells the report
+/// a load limit read from every other that stands beside it. Two
+/// snapshots hold one report of a worker where no publication between
+/// them moved that worker's load.
+fn standing_at(report: &WorkerLoadResponse) -> usize {
+    std::ptr::from_ref(report).addr()
+}
+
 /// One worker object some load limit counts, as the restates keep it.
 #[derive(Debug)]
 struct Held {
@@ -1412,6 +1420,9 @@ struct Held {
     report: Option<(LoadRow, u64)>,
     /// The instant of that report's sample, which tells a new report.
     sampled_at: Option<Instant>,
+    /// Where that report stood in the snapshot it was read of
+    /// ([`standing_at`]): zero until a report is read.
+    read_of: usize,
     /// That report's named values, one row of them, where a load limit of the
     /// document names a signal: empty until a report is read.
     cells: SignalCells,
@@ -1429,6 +1440,7 @@ impl Held {
             ranks: u16::try_from(stated_ranks(spec)).unwrap_or(u16::MAX),
             report: None,
             sampled_at: None,
+            read_of: 0,
             cells: SignalCells::default(),
             of: Vec::new(),
         }
@@ -1452,12 +1464,27 @@ impl Held {
             return false;
         }
         self.sampled_at = Some(sampled_at);
+        self.read_of = standing_at(report);
         self.report = Some(stated_report(report, sampled_at, self.role, clock));
         if !columns.is_empty() {
             let (ranks, cells) = (usize::from(self.ranks), &mut self.cells);
             stated_signals(report, sampled_at, ranks, columns, clock, cells);
         }
         true
+    }
+
+    /// Whether the entry holds the very report that `loads` states of its
+    /// worker, whichever snapshot it was read of: a later snapshot holds
+    /// the same report where no publication between the two moved the
+    /// worker's load. Another report may bear the same sample instant: the
+    /// load monitor can state a worker's later report under an earlier
+    /// one's instant. `loads` stands, and its reports with it, so no
+    /// report that was read since stands where one of them does. One that
+    /// stood there earlier fell before `loads` was made, and is the older
+    /// one.
+    fn holds_report_of(&self, loads: &LoadSnapshot) -> bool {
+        let stated = loads.report_or_kept(self.worker.url());
+        stated.is_some_and(|(report, _)| self.read_of == standing_at(report))
     }
 
     /// Restates the worker's part in every load limit that counts it: a worker
@@ -2253,6 +2280,39 @@ impl Admitted {
     /// nothing the second time.
     pub(crate) fn reported(&self, loads: &LoadSnapshot, clock: &DecisionClock, now: Instant) {
         self.restated(&mut self.kept.lock(), Some(loads), clock, now, false);
+    }
+
+    /// A snapshot told once more, behind the snapshot `before` that stood
+    /// at hand until now, or behind none. A worker that holds no report
+    /// takes its report of `loads` and is restated, and so does one that
+    /// holds the very report `before` states of it, whichever snapshot
+    /// handed it that report. No other worker is. The engine's task tells
+    /// its snapshot so behind a document that came in force inside its
+    /// step: a request of that document named its workers from the
+    /// snapshot at hand meanwhile, from one of its own that holds the same
+    /// report of a worker, or from none. A worker that holds any other
+    /// report keeps it, as a request's own report stands outside a step.
+    /// A request may have given a newer one, and a sample's instant says
+    /// neither which of two reports was published last nor which report an
+    /// entry holds.
+    pub(crate) fn reported_again(
+        &self,
+        loads: &LoadSnapshot,
+        before: Option<&LoadSnapshot>,
+        clock: &DecisionClock,
+        now: Instant,
+    ) {
+        let now_micros = clock.micros(now);
+        let mut kept = self.kept.lock();
+        let Kept { known, workers } = &mut *kept;
+        for (key, held) in workers.iter_mut() {
+            let behind = held.sampled_at.is_none()
+                || before.is_some_and(|before| held.holds_report_of(before));
+            if behind && held.read(loads, clock, &self.columns) {
+                held.restate(*key, now_micros, self.max_age_micros);
+            }
+        }
+        self.latched(known);
     }
 
     /// The upkeep's pass, once a second: every worker is restated, so a

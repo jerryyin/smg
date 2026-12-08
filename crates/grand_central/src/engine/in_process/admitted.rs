@@ -1731,6 +1731,33 @@ impl InProcess {
         }
     }
 
+    /// The task's second telling of `loads`, behind a document that came
+    /// in force inside the task's step on that snapshot ([`Self::run`]).
+    /// `before` is the snapshot that stood at hand inside the step, where
+    /// one did. A request of the document named its workers from that one
+    /// meanwhile, or from none, and may wait on a ticket. So each worker
+    /// of which the document's load limits hold no report, or the report
+    /// of `before`, takes its report of `loads`, and the tickets are woken
+    /// behind it. A worker that holds any other report keeps it: a request
+    /// may have given a newer snapshot since.
+    ///
+    /// The document is read of the engine's cell, not as the calling
+    /// thread kept it ([`Self::in_force`]): the document that came in
+    /// force stands in the cell from its store, and its number may stand
+    /// only behind this call.
+    pub(super) fn admitted_loads_again(
+        &self,
+        loads: &LoadSnapshot,
+        before: Option<&LoadSnapshot>,
+        now: Instant,
+    ) {
+        let document = self.document.load_full();
+        if let Some(admitted) = document.spec.engine().admitted() {
+            admitted.reported_again(loads, before, &self.clock, now);
+            self.tickets.reported(&*document, now);
+        }
+    }
+
     /// The load limits' part of the upkeep at `now`: every worker's part is
     /// restated, so a report that grew stale and a worker that turned not
     /// ready leave the sums, and so does a worker no standing list names.

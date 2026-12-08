@@ -14,7 +14,11 @@
 //! during a telling reads the snapshot before it, beside what the stages
 //! have kept of the new one so far. A request that gives a snapshot of its
 //! own ([`RequestMaker::loads`](crate::engine::RequestMaker::loads)) is
-//! outside that order: its decision reads what it was given.
+//! outside that order: its decision reads what it was given. So is a
+//! document that reads load reports and comes in force where the task
+//! keeps no snapshot ([`InProcess::apply`]): its call puts the channel's
+//! newest at hand untold, and its stages hear that report at the task's
+//! next upkeep. No decision of the document that stood reads it.
 //!
 //! **Which workers.** Those the task told the stages as joined, by its
 //! follow of the registry the host handed ([`InProcess::set_registry`]),
@@ -179,6 +183,20 @@ impl InProcess {
                 self.held(|| tell(&report));
             });
         }
+    }
+
+    /// Tells `newest` once more, behind a document that came in force
+    /// inside the task's step on that snapshot ([`InProcess::run`]).
+    /// `before` is the snapshot that stood at hand inside the step. The
+    /// load limits of the document in force read `newest` for the workers
+    /// of which they hold no report, or the report of `before`, under the
+    /// task's catch, and their tickets are woken
+    /// ([`Self::admitted_loads_again`]). No stage is told: the stages that
+    /// the document built new hear their workers' reports at the task's
+    /// next upkeep, behind its whole read of the registry.
+    pub(super) fn tell_loads_again(&self, newest: &LoadSnapshot, before: Option<&LoadSnapshot>) {
+        let now = tokio::time::Instant::now().into_std();
+        let _restated = self.held(|| self.admitted_loads_again(newest, before, now));
     }
 
     /// The report of `newest` for `worker`, which the stages know as `id`,
