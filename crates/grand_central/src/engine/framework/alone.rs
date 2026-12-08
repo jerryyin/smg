@@ -209,7 +209,7 @@ impl fmt::Display for InTheWay {
 
 /// How far one pick decides a place ([`Engine::one_pick`]).
 #[derive(Clone, Copy)]
-enum OnePick {
+pub(super) enum OnePick {
     /// Every request: nothing stands in the way.
     Every,
     /// A request that states no key of the binding's sessions rule, by the
@@ -307,12 +307,12 @@ pub(crate) enum AloneAsks {
 /// document, the phase, and the profile the binding resolves the phase to
 /// with that profile's position.
 #[derive(Clone, Copy)]
-struct Named<'a> {
-    at: u32,
-    binding: &'a Binding,
-    phase: Phase,
-    index: u16,
-    profile: &'a Profile,
+pub(super) struct Named<'a> {
+    pub(super) at: u32,
+    pub(super) binding: &'a Binding,
+    pub(super) phase: Phase,
+    pub(super) index: u16,
+    pub(super) profile: &'a Profile,
 }
 
 impl Engine {
@@ -1077,7 +1077,7 @@ impl Engine {
     /// Every place a binding of the document names: each binding in the
     /// document's order, at each phase it covers and its plan has a side
     /// for.
-    fn places(&self) -> impl Iterator<Item = Named<'_>> {
+    pub(super) fn places(&self) -> impl Iterator<Item = Named<'_>> {
         const PHASES: [Phase; 4] = [Phase::Single, Phase::Prefill, Phase::Decode, Phase::Encode];
         let bindings = (0_u32..).zip(&self.bindings);
         bindings.flat_map(move |(at, entry)| {
@@ -1245,7 +1245,7 @@ impl Engine {
     /// request, as before. A binding that lists labels beside such an
     /// admission is a labelled place under one of those pickers: its
     /// request is charged, and then picked among the labelled workers.
-    fn one_pick(&self, place: Named<'_>) -> OnePick {
+    pub(super) fn one_pick(&self, place: Named<'_>) -> OnePick {
         if let Some(stage) = self.stage_in_the_way(place.index, place.profile, place.phase) {
             let marks = self.marks.get(usize::from(place.index));
             let by_assignment = matches!(stage, InTheWay::Picker(_))
@@ -1506,7 +1506,7 @@ impl Engine {
     /// A place of any other admission keeps its charged pick, its charged
     /// draw and its charge among labelled workers beside it.
     #[cfg(feature = "in-process")]
-    fn trues_at(&self, at: u32) -> bool {
+    pub(super) fn trues_at(&self, at: u32) -> bool {
         let admitted = self.admitted.as_ref();
         admitted.is_some_and(|admitted| admitted.trues_at(at))
     }
