@@ -30,11 +30,7 @@
 //! such a list has loads to steer by. `--new-keys 1` has each request of
 //! the keyed placing call (`--entry place_keyed`) state a key of its own,
 //! its seed's digits: past the list's untimed first requests each is its
-//! session's first. `--key-body 1` has each request of that call state the
-//! size of its body, as a gateway does under a limit of tokens: a limit
-//! that states an input kind then charges it by an estimate, which reads
-//! the naming that a key's pin spares a request of no stated size.
-//! `--unready N` takes the list's last `N` workers out of
+//! session's first. `--unready N` takes the list's last `N` workers out of
 //! service: the list then holds a worker that publishes a veto, so it does
 //! not rest, and a decision reads every worker it asks about. A single
 //! request's cell alone takes the switch, and a run under an `N` over 0
@@ -114,31 +110,34 @@
 //! tokens left to prefill: a held request is then sized by its estimate,
 //! inside its decision (a single request's cell, a pair's or an encode
 //! request's).
-//! `--limit admission` has the cell's binding name an admission that is on
-//! and states one limit by admission, of amounts no counted run reaches:
-//! each request is charged in its one counter and placed, and trued up at
-//! its end by the tokens that end states. `--limit-tokens 0` has each limit
-//! state its requests alone: no request is trued up. `--limit-kinds 1` has
-//! each limit state a budget for each kind of token too, of an amount no
-//! counted run reaches: a request is charged in a counter of five numbers,
-//! and its end corrects each kind's. `--end-tokens N` has each end state
-//! `N` tokens of its prompt, where it states 1,024. Under `--end-tokens 0`
-//! an end states no count: a request under a limit of tokens is charged,
-//! and its end moves no counter. `--limit-elsewhere 1` names the limit's
-//! admission at a binding of another model, ahead of the cell's own, which
-//! names none: no limit charges a request of the run. Beside `--admission`
-//! the cell's own binding names the admission of the load limits, which
-//! states no rate limit. `--limit tenant` states the limit by tenant, and
-//! each request of the placing call states one of 1,024 tenants by its
-//! turn's seed (`--entry place` alone). `--limit no-tenant` states the same
-//! limit over requests that state no tenant: each passes it uncounted. With
-//! no `--admission` the admission states the rate limit and no load limit.
-//! `--limit both` states two limits, one by admission and one by tenant,
-//! over requests that each state a tenant. `--limit-mode enforce` writes
-//! each limit in `enforce`: a request is looked at in each, under their
-//! locks held together, and charged. `--limit-mode refused` writes each in
-//! `enforce` with one request a minute: every request behind a budget's
-//! first is shed under the limits' name, and a turn answered so counts
+//! `--limit no-tenant` has the cell's binding name an admission that is on
+//! and states one limit, of amounts no counted run reaches, over requests
+//! that state no tenant: each is charged in the one counter such requests
+//! share and placed, and trued up at its end by the tokens that end
+//! states. `--limit-tokens 0` has each limit state its requests alone: no
+//! request is trued up. `--limit-output 1` has each limit state a budget
+//! for the output's tokens too, of an amount no counted run reaches: a
+//! request is charged in a counter of three numbers. `--end-tokens N` has
+//! each end state `N` tokens of its prompt, where it states 1,024. Under
+//! `--end-tokens 0` an end states no count: a request under a limit of
+//! tokens is charged, and its end moves no counter. `--limit-elsewhere 1`
+//! names the limit's admission at a binding of another model, ahead of the
+//! cell's own, which names none: no limit charges a request of the run.
+//! Beside `--admission` the cell's own binding names the admission of the
+//! load limits, which states no rate limit. `--limit tenant` states the
+//! same limit over requests that each state a tenant: each request of the
+//! placing call states one of 1,024 tenants by its turn's seed, and is
+//! charged in its tenant's counter (`--entry place` alone). With no
+//! `--admission` the admission states the rate limit and no load limit.
+//! `--limit two` states two such limits over requests that each state a
+//! tenant: a request is looked at in each, under their locks held
+//! together, and charged in both. `--limit-entries N` has each limit name
+//! `N` tenants with a requests amount of their own, and each request state
+//! one of 1,024 ids the limits can name: a request of a named tenant reads
+//! its own amounts (`--limit tenant` or `two` alone; `0` names none, over
+//! the same requests). `--limit-refused 1` has each limit hold one request
+//! a minute: every request behind a budget's first is shed under the
+//! limits' name, and a turn answered so counts
 //! (`--entry place` alone). `--labels N` has the cell's binding list one
 //! label, which the first worker of each `N` of the list carries: each
 //! request is then held to those workers. Under the cells `round_robin`,
@@ -203,7 +202,7 @@
 //! run's two stretches ends `S` seconds behind the callers' common start,
 //! and the line says the middle and the 99th percentile of one decision's
 //! time beside the decisions a second. `--tenants N` has the requests of
-//! such a run under a limit by tenant take turns among `N` tenants, and
+//! such a run that each state a tenant take turns among `N` tenants, and
 //! `--admission enforced-mix` has the callers take the tickets of one load
 //! limit (the bench's `threads` file). `--admission enforced-queue` has
 //! every request of the callers take one: its load limit holds `--room N`
@@ -441,21 +440,6 @@ const CELLS: &[Cell] = &[
         words: conversations::words,
         ..Cell::PLAIN
     },
-    // The `cache_aware` cell whose turns each state the size of their body,
-    // as a gateway states it under a limit of tokens. The one call alone
-    // takes that word (`--entry place`). Under a limit that states an input
-    // kind (`--limit admission --limit-kinds 1`) each turn is charged inside
-    // its decision, by the estimate of its cached part: the count beside the
-    // same run with no `--limit-kinds` is what the estimate costs a turn.
-    Cell {
-        name: "cache_aware_body",
-        document: || preset("cache_aware"),
-        behind: conversations::lends,
-        caller: Some(conversations::caller_sized),
-        fits: fits_the_one_call,
-        words: conversations::words,
-        ..Cell::PLAIN
-    },
     // The `cache_aware_by_size` cell where the binding that asks names a
     // profile that reads holders by rows of its own. The preset's own
     // binding stands later, so each turn is named its holders from the
@@ -648,22 +632,6 @@ const CELLS: &[Cell] = &[
         name: "cache_aware_sessions",
         document: || sessions_over("cache_aware", RulePlaced::Untold),
         behind: sessions,
-        request: session,
-        ..Cell::PLAIN
-    },
-    // The `cache_aware_sessions` cell on a host that lends a token tree. A
-    // pinned key's request is kept from the profile there too, and named
-    // no holder. By the keyed call with `--key-body 1`, under a limit that
-    // states an input kind (`--limit admission --limit-kinds 1`), it is
-    // charged by the estimate of its cached part: that reads the tree's
-    // match of its prompt, the naming its pin spares it otherwise.
-    Cell {
-        name: "cache_aware_sessions_lent",
-        document: || sessions_over("cache_aware", RulePlaced::Untold),
-        behind: |engine| {
-            sessions(engine);
-            conversations::lends(engine);
-        },
         request: session,
         ..Cell::PLAIN
     },
@@ -2349,29 +2317,28 @@ struct Run {
     /// with no conversation stored; `0` stores every conversation, and the
     /// head for every worker: the bench's `conversations` file reads it.
     holders: usize,
-    /// Whether each request of the keyed placing call states the size of
-    /// its body.
-    key_body: bool,
     /// How many workers of the list share one that carries the label the
     /// cell's binding lists, the first of each so many; `0` lists none.
     labels: usize,
     /// The place of the binding that lists that label, where it is not the
     /// cell's own.
     labels_at: Option<usize>,
-    /// The key of the one limit the cell's admission states, and whether
-    /// the cell's requests state a tenant: the bench's `admitted` file
-    /// reads it.
+    /// How many limits the cell's admission states, and whether the cell's
+    /// requests state a tenant: the bench's `admitted` file reads it.
     limit: Option<admitted::Limit>,
-    /// The mode the cell's admission writes each limit in, and whether a
-    /// limit refuses the run's requests: the bench's `admitted` file reads
-    /// it.
-    limit_mode: admitted::Mode,
+    /// How many tenants each limit names with amounts of their own, where
+    /// the run states the number: its requests then state one of the ids
+    /// that the limits can name. The bench's `admitted` file reads it.
+    limit_entries: Option<u64>,
+    /// Whether each limit holds one request a minute, so that it refuses
+    /// the run's requests: the bench's `admitted` file reads it.
+    limit_refused: bool,
     /// Whether each limit the cell's admission states names an amount of
     /// tokens beside its requests: the bench's `admitted` file reads it.
     limit_tokens: bool,
     /// Whether each limit the cell's admission states names a budget for
-    /// each kind of token too: the bench's `admitted` file reads it.
-    limit_kinds: bool,
+    /// the output's tokens too: the bench's `admitted` file reads it.
+    limit_output: bool,
     /// Whether a binding of another model names the admission that states
     /// the cell's limit, and the cell's own names none: no limit charges a
     /// request of the run.
@@ -2415,7 +2382,7 @@ struct Run {
     /// among; `0`, the default, leaves each request the plain prompt: the
     /// bench's `admitted` file reads it.
     sizes: u64,
-    /// How many tenants the requests of a run under a limit by tenant take
+    /// How many tenants the requests of a run that each state one take
     /// turns among; `0`, the default, leaves them the bench's 1,024. A run
     /// of `enforced-queue` states as many, and none under `0`.
     tenants: u64,
@@ -2458,13 +2425,13 @@ fn run() -> Run {
         engines: 1,
         entry: "decide_at".to_owned(),
         holders: 0,
-        key_body: false,
         labels: 0,
         labels_at: None,
         limit: None,
-        limit_mode: admitted::Mode::Counted,
+        limit_entries: None,
+        limit_refused: false,
         limit_tokens: true,
-        limit_kinds: false,
+        limit_output: false,
         limit_elsewhere: false,
         line: admitted::Term::Requests,
         lists: 1,
@@ -2532,13 +2499,13 @@ fn run() -> Run {
             "--engines" => run.engines = number(),
             "--entry" => run.entry = place::named(&value),
             "--holders" => run.holders = number() as usize,
-            "--key-body" => run.key_body = number() != 0,
             "--labels" => run.labels = number() as usize,
             "--labels-at" => run.labels_at = Some(number() as usize),
             "--limit" => run.limit = Some(admitted::Limit::named(&value)),
-            "--limit-mode" => run.limit_mode = admitted::Mode::named(&value),
+            "--limit-entries" => run.limit_entries = Some(number()),
+            "--limit-refused" => run.limit_refused = number() != 0,
             "--limit-tokens" => run.limit_tokens = number() != 0,
-            "--limit-kinds" => run.limit_kinds = number() != 0,
+            "--limit-output" => run.limit_output = number() != 0,
             "--limit-elsewhere" => run.limit_elsewhere = number() != 0,
             "--line" => run.line = admitted::Term::named(&value),
             "--lists" => run.lists = number(),
@@ -2596,8 +2563,14 @@ fn run() -> Run {
         "--new-keys at the entry `place_keyed`: the key is that call's"
     );
     assert!(
-        !run.key_body || (run.entry == place::KEYED && !run.new_keys),
-        "--key-body at the entry `place_keyed`, with its sessions' keys"
+        run.limit_entries
+            .is_none_or(|entries| entries <= admitted::ENTRIES),
+        "--limit-entries: 1,024 at the most, the ids a document lists"
+    );
+    assert!(
+        run.limit_entries.is_none()
+            || (admitted::states_tenants(&run) && !run.limit_refused && run.tenants == 0),
+        "--limit-entries under --limit tenant or two, with no --limit-refused and no --tenants"
     );
     run
 }
@@ -3101,14 +3074,6 @@ fn main() {
             });
             return;
         }
-        if run.entry == place::KEYED && run.key_body {
-            // Each request states its body's size too.
-            measure(&run, &host, upkeep, publish, converted, |seed| {
-                ask(beside);
-                place::keyed_sized(&host, session_key(seed))
-            });
-            return;
-        }
         if run.entry == place::KEYED {
             measure(&run, &host, upkeep, publish, converted, |seed| {
                 ask(beside);
@@ -3117,14 +3082,22 @@ fn main() {
             return;
         }
         if admitted::refuses(&run) {
-            assert!(
-                run.entry == "place",
-                "--limit-mode refused at the entry `place`"
-            );
+            assert!(run.entry == "place", "--limit-refused at the entry `place`");
             let tenants = admitted::states_tenants(&run);
             measure(&run, &host, upkeep, publish, converted, |seed| {
                 ask(beside);
                 place::limited(&host, seed, tenants)
+            });
+            return;
+        }
+        if run.limit_entries.is_some() {
+            // Each request states one of the ids that the run's limits can
+            // name, from a table made ahead of the run: a turn makes no id.
+            assert!(run.entry == "place", "--limit-entries at the entry `place`");
+            let named = place::named_tenants();
+            measure(&run, &host, upkeep, publish, converted, |seed| {
+                ask(beside);
+                place::of_named(&host, seed, &named)
             });
             return;
         }
@@ -3159,7 +3132,7 @@ fn main() {
     );
     assert!(
         !admitted::refuses(&run),
-        "--limit-mode refused takes the entry `place`: a turn that a limit sheds counts there"
+        "--limit-refused takes the entry `place`: a turn that a limit sheds counts there"
     );
     // The cell's workers published a second time: a list of its own, asked
     // ahead of each turn's own decision (`--lists 2`).
@@ -3350,9 +3323,6 @@ fn measure(
     // timed request is its session's first.
     if run.new_keys {
         print!(" new_keys=1");
-    }
-    if run.key_body {
-        print!(" key_body=1");
     }
     // A run beside other models says so too: its times are of the
     // document that holds them.
