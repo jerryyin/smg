@@ -311,7 +311,10 @@ impl Interceptor for Principal {
 /// dropped or the controller ends the stream. After the welcome its answers
 /// are read by [`Client::session_end`] and by a report that finds the
 /// stream ended, and by nothing else: a controller that sends more
-/// meanwhile fills the stream's window and waits there.
+/// meanwhile fills the stream's window and waits there. It sends its
+/// document behind the welcome and at each change of it, and its count of
+/// gateways where that moved (`ControllerFrame.gateways`), a few bytes a
+/// frame. A [`Link`] reads every frame: a host that stays holds one.
 #[derive(Debug)]
 struct Session {
     /// The queue toward the controller. Its drop ends the gateway's side of
@@ -346,7 +349,9 @@ impl Session {
             .send(hello(gateway_id, floor, 0, Vec::new()))
             .await
             .map_err(|_| Error::NoWelcome("the session's queue is closed".to_owned()))?;
-        let (answers, welcome, term) =
+        // This client reads no pushed document: its holder keeps no engine
+        // that would part by the count that the welcome states.
+        let (answers, welcome, term, _) =
             Self::welcomed(stub, ReceiverStream::new(queued), floor, wait).await?;
         Ok((
             Self {
@@ -360,13 +365,17 @@ impl Session {
         ))
     }
 
-    /// Opens a session on a stream whose first frame is its hello.
+    /// Opens a session on a stream whose first frame is its hello. Beside
+    /// the welcome it answers the two words of the welcome's envelope that
+    /// outlast it: its term, and the count of gateways that it states
+    /// (`ControllerFrame.gateways`), `None` where it states none at all,
+    /// as a controller of a build before the field does.
     async fn welcomed(
         stub: &mut Stub,
         frames: impl Stream<Item = GatewayFrame> + Send + 'static,
         floor: u64,
         wait: Duration,
-    ) -> Result<(Streaming<ControllerFrame>, Welcome, u64), Error> {
+    ) -> Result<(Streaming<ControllerFrame>, Welcome, u64, Option<u32>), Error> {
         let opened = async {
             let mut answers = stub.session(frames).await?.into_inner();
             let first = answers.message().await?;
@@ -376,9 +385,10 @@ impl Session {
         match first.map(|frame| read_under(floor, frame)).transpose()? {
             Some(ControllerFrame {
                 term,
+                gateways,
                 frame: Some(controller_frame::Frame::Welcome(welcome)),
                 ..
-            }) => Ok((answers, welcome, term)),
+            }) => Ok((answers, welcome, term, gateways)),
             Some(ControllerFrame {
                 frame: Some(controller_frame::Frame::NotLeader(not_leader)),
                 ..

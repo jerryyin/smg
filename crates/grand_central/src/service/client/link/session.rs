@@ -32,7 +32,7 @@ use rustc_hash::FxHashMap;
 use tokio::{
     sync::{mpsc, oneshot, watch, Mutex as AsyncMutex, MutexGuard as AsyncMutexGuard},
     task::JoinHandle,
-    time::{error::Elapsed, timeout_at, Instant},
+    time::{error::Elapsed, sleep, timeout_at, Instant},
 };
 use tokio_stream::{
     iter,
@@ -40,6 +40,7 @@ use tokio_stream::{
     Stream, StreamExt,
 };
 use tonic::Status;
+use tracing::warn;
 
 use super::{
     records::{ended, Held, Id, Keys, Pins, Unanswered},
@@ -69,6 +70,11 @@ pub(super) struct Shared {
     dialing: AsyncMutex<()>,
     // The document the controller pushed last, for the link's holder.
     spec: watch::Sender<Option<Arc<SpecPush>>>,
+    // The count of gateways that a frame of the controller stated last
+    // (`ControllerFrame.gateways`), for the reader of its pushes: 0 until
+    // one states a count, and 1 where no controller is to state one
+    // (`Self::lone`). Written under the state's lock (`Self::count`).
+    gateways: watch::Sender<u32>,
     // Whether the host turned the saying of its breaker vetoes on
     // (`Link::say_breaker_vetoes`). It is never turned off.
     says_breaker: AtomicBool,
@@ -171,6 +177,7 @@ impl Shared {
             }),
             dialing: AsyncMutex::new(()),
             spec: watch::Sender::new(None),
+            gateways: watch::Sender::new(0),
             says_breaker: AtomicBool::new(false),
             keys: Mutex::default(),
         })
@@ -193,6 +200,64 @@ impl Shared {
     /// one pushed.
     pub(super) fn spec_pushes(&self) -> watch::Receiver<Option<Arc<SpecPush>>> {
         self.spec.subscribe()
+    }
+
+    /// A reader of the count of gateways that the controller stated last
+    /// ([`Link::gateways`]).
+    ///
+    /// [`Link::gateways`]: super::Link::gateways
+    pub(super) fn gateways(&self) -> watch::Receiver<u32> {
+        self.gateways.subscribe()
+    }
+
+    /// Keeps the count of gateways that a frame states
+    /// (`ControllerFrame.gateways`). One that states 0, or no count at
+    /// all, leaves the count before standing, and one that states the same
+    /// count wakes no reader. The caller holds the state's lock, and read
+    /// the frame's term at or above the floor: the counts are kept in
+    /// their frames' order, and none of a session that the link let go,
+    /// nor of a frame under a term below the floor.
+    fn count(&self, gateways: Option<u32>) {
+        if let Some(gateways) = gateways.filter(|&gateways| gateways != 0) {
+            self.gateways
+                .send_if_modified(|last| mem::replace(last, gateways) != gateways);
+        }
+    }
+
+    /// Holds a count of one where the link holds none, and says whether it
+    /// wrote. No controller is to state a count then, so the reader of the
+    /// pushes has its engine take the whole of each limit, as one host
+    /// alone. A count that a later frame states takes its place
+    /// ([`Self::count`]). The caller holds the state's lock, as the keeper
+    /// of a count does.
+    fn lone(&self) -> bool {
+        self.gateways.send_if_modified(|last| {
+            let none = *last == 0;
+            if none {
+                *last = 1;
+            }
+            none
+        })
+    }
+
+    /// One grace period passed behind the end of the session that
+    /// `welcome` opened. Where no session was welcomed since and the link
+    /// holds no count still, no controller is in reach to state one: the
+    /// link holds one host ([`Self::lone`]) and says so in one line.
+    /// Nothing where a later welcome stands: its controller's count is
+    /// awaited, or its own word made the link one host already
+    /// ([`Self::start`]).
+    fn alone(&self, welcome: &Arc<Welcome>) {
+        let state = self.state.lock();
+        let alone = Arc::ptr_eq(&state.welcome, welcome) && self.lone();
+        drop(state);
+        if alone {
+            warn!(
+                "no controller stated a count of gateways, and none has held a session with \
+                 this gateway for a grace period: it takes the whole of each limit, as one \
+                 host alone"
+            );
+        }
     }
 
     /// Turns the saying of the host's breaker vetoes on
@@ -322,15 +387,31 @@ impl Shared {
     /// after. Each ticket the link holds a waiter for is asked again
     /// ([`State::asks_again`]). None where the session was let go
     /// meanwhile.
+    ///
+    /// `gateways` is the count that the welcome's envelope states
+    /// (`ControllerFrame.gateways`): kept where its term stands at or
+    /// above the floor ([`Self::count`]), as each later frame's is.
+    ///
+    /// The envelope also says which controller the session's is. One that
+    /// states its count writes the field on every frame, 0 where it holds
+    /// none yet: the link awaits its count while the session stands,
+    /// however long. A welcome that states no count at all is of a build
+    /// before the field, whose controller states none ever: a link that
+    /// holds no count holds one host from there ([`Self::lone`]), and says
+    /// so in one line. A welcome under a term below the floor says
+    /// neither. A session that ends while the link holds no count leaves
+    /// it one grace period, the welcome's own, for the next welcome
+    /// ([`Self::alone`]).
     pub(super) fn start(
         self: &Arc<Self>,
         session: u64,
         welcome: Welcome,
         term: u64,
+        gateways: Option<u32>,
         controller: impl Stream<Item = Result<ControllerFrame, Status>> + Send + 'static,
         decisions: impl Stream<Item = Result<DecideAnswer, Status>> + Send + 'static,
     ) -> Option<[JoinHandle<()>; 2]> {
-        let (stopped, line) = {
+        let (stopped, line, welcome, alone) = {
             let mut state = self.state.lock();
             if state.session != session {
                 return None;
@@ -353,19 +434,29 @@ impl Shared {
                 }
                 state.left(lease);
             }
+            let mut alone = false;
             if term >= state.floor {
                 state.floor = term;
                 open.credit = welcome.decide_window;
+                self.count(gateways);
+                alone = gateways.is_none() && self.lone();
             }
+            let welcome = Arc::new(welcome);
             state.unpaged = false;
-            state.welcome = Arc::new(welcome);
+            state.welcome = Arc::clone(&welcome);
             state.open = Some(open);
             state.ended = None;
             state.asks_again();
-            (state.stopped.clone(), line)
+            (state.stopped.clone(), line, welcome, alone)
         };
         // The line's buffer is freed outside the lock.
         drop(line);
+        if alone {
+            warn!(
+                "the controller states no count of gateways: this gateway takes the whole of \
+                 each limit, as one host alone"
+            );
+        }
         Some([
             self.reader(
                 session,
@@ -373,8 +464,16 @@ impl Shared {
                 controller,
                 Self::read_session,
                 SESSION_ENDED,
+                Some(welcome),
             ),
-            self.reader(session, stopped, decisions, Self::read_decide, DECIDE_ENDED),
+            self.reader(
+                session,
+                stopped,
+                decisions,
+                Self::read_decide,
+                DECIDE_ENDED,
+                None,
+            ),
         ])
     }
 
@@ -819,6 +918,7 @@ impl Shared {
         frames: impl Stream<Item = Result<T, Status>> + Send + 'static,
         read: fn(&Self, u64, T),
         clean_end: &'static str,
+        welcome: Option<Arc<Welcome>>,
     ) -> JoinHandle<()>
     where
         T: Send + 'static,
@@ -848,6 +948,25 @@ impl Shared {
                 Self::end(shared.state.lock(), session, status.into());
                 break;
             }
+            // The session is over. The reader that was handed its welcome
+            // stays one grace period more where that end left the link
+            // with no count and no later welcome: a controller in reach
+            // welcomes the link's next session by then ([`Self::alone`]).
+            // It holds no link meanwhile.
+            let Some(welcome) = welcome else {
+                return;
+            };
+            let left = |shared: Arc<Self>| {
+                let state = shared.state.lock();
+                Arc::ptr_eq(&state.welcome, &welcome) && *shared.gateways.borrow() == 0
+            };
+            if !shared.upgrade().is_some_and(left) {
+                return;
+            }
+            sleep(Duration::from_millis(u64::from(welcome.grace_period_ms))).await;
+            if let Some(shared) = shared.upgrade() {
+                shared.alone(&welcome);
+            }
         })
     }
 
@@ -862,6 +981,11 @@ impl Shared {
             Self::end(state, session, Error::BelowFloor { term, floor });
             return;
         }
+        // The count of gateways that the frame's envelope states, whatever
+        // member it states, and where it states none: a controller tells a
+        // count that moved in such a frame. A build that knows no count
+        // states none at all, and a replica that does not lead states 0.
+        self.count(frame.gateways);
         match frame.frame {
             Some(controller_frame::Frame::NotLeader(told)) => {
                 Self::end(state, session, Error::NotLeader(told.leader_address));
@@ -902,6 +1026,9 @@ impl Shared {
                     wait.put_out();
                 }
             }
+            // A frame that states no member told its envelope alone, which
+            // is read above: its term, and the count of gateways. So did a
+            // member that this build does not know.
             _ => {}
         }
     }

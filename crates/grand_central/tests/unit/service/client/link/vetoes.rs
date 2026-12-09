@@ -208,6 +208,7 @@ async fn vetoes_ahead_of_a_welcome_leave_the_room_the_line_starts_with() {
         seat.session(),
         welcome(1, Duration::ZERO),
         WELCOME_TERM,
+        Some(0),
         UnboundedReceiverStream::new(session),
         UnboundedReceiverStream::new(decisions),
     );
