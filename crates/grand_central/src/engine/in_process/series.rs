@@ -148,10 +148,11 @@ impl InProcess {
     ///   a counter: the requests at their first decision by the limit's
     ///   answer, a count of zero too. `rate_limit` is the limit's place in
     ///   its admission's list, from zero. `result` is `passed`, `refused`
-    ///   or `past-bound`. A count goes on across an applied document where
-    ///   the limit at that place of the admission's list has a budget of
-    ///   output tokens as it did, or none as it did. A limit that gains
-    ///   such a budget, or loses it, counts from zero.
+    ///   or `past-bound`. A count goes on across an applied document, for
+    ///   the limit at the same place of the admission's list. Where that
+    ///   document turns the limit's budget of output tokens on or off,
+    ///   the rows of that budget start from zero or end, and every other
+    ///   row goes on.
     ///
     ///   `amount` names the first amount that had no room for the
     ///   request, under `refused`: `requests`, `tokens` or
@@ -159,10 +160,9 @@ impl InProcess {
     ///   one that it counted under a document before. Their sum is the
     ///   result's count. A row of another result bears no such label.
     /// - `smg_policy_admission_rate_limit_counters{admission,rate_limit}`,
-    ///   a gauge: the counters the limit holds now. It holds one for each
-    ///   tenant whose budget is not full again, 65,536 at the most, and
-    ///   one more while the budget that the requests of no tenant share
-    ///   is not full again.
+    ///   a gauge: the counters the limit holds now, one for each tenant
+    ///   whose budget is not full again, 65,536 at the most. The one
+    ///   budget that the requests of no tenant share is not among them.
     /// -
     ///   `smg_policy_admission_rate_limit_tokens_total{admission,rate_limit,kind}`,
     ///   a counter: the output tokens of the requests the limit charged,

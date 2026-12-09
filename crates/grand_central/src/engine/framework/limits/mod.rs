@@ -42,8 +42,11 @@
 //!
 //! **Across a pushed document.** A limit's counters and its counts are
 //! one value, which the limit at the same place of the next document
-//! takes over where its counters keep as many numbers
-//! ([`Limit::succeed`]). The amounts are the next document's at once: a
+//! takes over ([`Limit::succeed`]). Where the next document turns the
+//! output's budget of the limit on or off, its counters keep another
+//! count of numbers: the limit takes a copy, in which each tenant keeps
+//! what it has spent of the requests and of the tokens. The amounts are
+//! the next document's at once: a
 //! counter holds what was spent, never what is left. The engine settles
 //! the counters at the push ([`Limit::settle`]): the standing document's
 //! amounts pay each counter the time it idled ahead of the push, and the
@@ -346,6 +349,16 @@ impl<const N: usize> Counter<N> {
         let kept = N.saturating_sub(1);
         parts.iter().take(kept).any(|part| *part > 0.0)
     }
+
+    /// This counter as one of `M` numbers ([`Counters::kept`]): what it
+    /// has spent of each amount that both keep, and nothing of an amount
+    /// that it gains. The last refill stands.
+    fn kept<const M: usize>(&self) -> Counter<M> {
+        Counter {
+            spent: array::from_fn(|at| self.spent.get(at).copied().unwrap_or(0.0)),
+            refilled_at: self.refilled_at,
+        }
+    }
 }
 
 /// What a good end hands the counters of the limits that charged its
@@ -461,6 +474,16 @@ impl<const N: usize> Judged<N> {
         self.passed += other.passed;
         for (sum, count) in self.refused.iter_mut().zip(other.refused) {
             *sum += count;
+        }
+    }
+
+    /// These counts beside counters of `M` numbers ([`Counters::kept`]):
+    /// the requests charged, and the refused under each amount that both
+    /// keep.
+    fn kept<const M: usize>(&self) -> Judged<M> {
+        Judged {
+            passed: self.passed,
+            refused: array::from_fn(|at| self.refused.get(at).copied().unwrap_or(0)),
         }
     }
 
@@ -750,10 +773,44 @@ struct Counters<const N: usize> {
     shared: Shared<N>,
 }
 
-/// What a limit keeps across the documents that hold it at one place
-/// with as many numbers a counter: its counters and its counts. Each
-/// form's bodies are compiled apart ([`Counters`]), so a limit runs its
-/// own form's alone, behind the one test of which it holds.
+impl<const N: usize> Counters<N> {
+    /// A copy of these counters with `M` numbers each, made where a
+    /// document turns the output's budget of a limit on or off
+    /// ([`State::reshaped`]). Each counter keeps what it has spent of the
+    /// requests and of the tokens, and the counts of those two go on. A
+    /// budget of the output that comes starts full, with its counts at
+    /// zero, and one that goes takes its counts with it.
+    ///
+    /// One shard's lock at a time, as the upkeep's pass holds them. A
+    /// request that the standing document still charges behind a shard's
+    /// copy is not in the copy.
+    fn kept<const M: usize>(&self) -> Counters<M> {
+        let next = Counters::<M>::default();
+        let mut held = 0;
+        for (from, to) in self.tenants.shards.iter().zip(&next.tenants.shards) {
+            let from = from.0.lock();
+            let mut to = to.0.lock();
+            let counters = from.counters.iter();
+            to.counters = counters
+                .map(|(tenant, counter)| (*tenant, counter.kept()))
+                .collect();
+            to.judged = from.judged.kept();
+            to.past_bound = from.past_bound;
+            held += to.counters.len();
+        }
+        next.tenants.held.store(held, Relaxed);
+        {
+            let from = self.shared.0.lock();
+            *next.shared.0.lock() = (from.0.kept(), from.1.kept(), Told::default());
+        }
+        next
+    }
+}
+
+/// What a limit keeps across the documents that hold it at one place: its
+/// counters and its counts. Each form's bodies are compiled apart
+/// ([`Counters`]), so a limit runs its own form's alone, behind the one
+/// test of which it holds.
 #[derive(Debug)]
 enum State {
     /// Of a limit that states no budget of the output: the requests and
@@ -773,6 +830,16 @@ impl State {
             Self::WithOutput(Counters::default())
         } else {
             Self::Plain(Counters::default())
+        }
+    }
+
+    /// A copy of this state in the other form ([`Counters::kept`]): what a
+    /// limit takes over where it states the output's budget and the limit
+    /// before it stated none, or the other way round.
+    fn reshaped(&self) -> Self {
+        match self {
+            Self::Plain(counters) => Self::WithOutput(counters.kept()),
+            Self::WithOutput(counters) => Self::Plain(counters.kept()),
         }
     }
 }
@@ -922,13 +989,14 @@ impl Limit {
     }
 
     /// Takes over what `standing` has counted, the limit at this one's
-    /// place under the document before, where the counters of both keep
-    /// as many numbers: its counters and its counts. The two then share
-    /// that state, so a request decided under either document is charged
-    /// in one counter. A limit that states its first budget of the output
-    /// keeps its own state, and starts full, and so does one that states
-    /// it no more: its counters keep other numbers than the standing
-    /// one's ([`State`]).
+    /// place under the document before: its counters and its counts. Where
+    /// the counters of both keep as many numbers the two share that state,
+    /// so a request decided under either document is charged in one
+    /// counter. Where one of the two states the output's budget and the
+    /// other does not, this limit takes a copy in its own form
+    /// ([`State::reshaped`]): each tenant keeps what it has spent of the
+    /// requests and of the tokens, and the output's budget starts full. A
+    /// request that `standing` still charges behind the copy is not in it.
     ///
     /// Called ahead of this limit's first charge: a limit that has been
     /// charged keeps the state it made.
@@ -939,9 +1007,12 @@ impl Limit {
     /// paid by the amounts of `standing`, and this limit's amounts pay
     /// the time behind it alone.
     pub(crate) fn succeed(&self, standing: &Self) {
+        // A limit that was charged already keeps its own state: a state
+        // that is set twice stays the first.
         if self.with_output == standing.with_output {
-            // A limit that was charged already keeps its own: nothing to do.
             let _ = self.state.set(Arc::clone(standing.state()));
+        } else if let Some(counted) = standing.state.get() {
+            let _ = self.state.set(Arc::new(counted.reshaped()));
         }
     }
 
@@ -1151,10 +1222,10 @@ impl Limit {
 
     /// Reads what the locks of `counters` counted into `counts`
     /// ([`Self::read`]): the requests by the limit's answer, the refused
-    /// by amount, the counters held now, and the output told where
-    /// `counts` keeps it. The one counter of the requests that state no
-    /// tenant is held while something of its budget stands spent, as its
-    /// last refill left it.
+    /// by amount, the counters that the tenants' table holds now, and the
+    /// output told where `counts` keeps it. The one counter of the
+    /// requests that state no tenant takes no place of the table, and is
+    /// not among the counters held.
     fn read_in<const N: usize>(counters: &Counters<N>, counts: &mut Counts) {
         let (mut judged, mut past_bound) = (Judged::<N>::default(), 0);
         let mut told = Told::default();
@@ -1164,18 +1235,16 @@ impl Limit {
             past_bound += shard.past_bound;
             told += shard.told;
         }
-        let mut held = counters.tenants.held.load(Relaxed);
         {
             let shared = counters.shared.0.lock();
             judged.add(&shared.1);
             told += shared.2;
-            held += usize::from(shared.0.spent.iter().any(|spent| *spent > 0.0));
         }
         counts.results = [judged.passed, judged.refused.iter().sum(), past_bound];
         for (count, judged) in counts.refused.iter_mut().zip(judged.refused) {
             *count = judged;
         }
-        counts.counters = held;
+        counts.counters = counters.tenants.held.load(Relaxed);
         if let Some(output) = &mut counts.told {
             *output = told;
         }
@@ -1195,7 +1264,8 @@ pub(crate) struct Counts {
     /// shows a row for each of them, and for one that holds a count
     /// ([`Self::by_amount`]).
     pub(crate) states: [bool; AMOUNTS.len()],
-    /// The counters the limit holds now.
+    /// The counters the limit's table holds now: one a tenant whose budget
+    /// is not full again, [`TENANTS`] at the most.
     pub(crate) counters: usize,
     /// The output tokens of the requests the limit charged, as their good
     /// ends told them ([`TOLD_KIND`]): under a limit that states the

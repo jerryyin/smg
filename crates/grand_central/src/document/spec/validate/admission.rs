@@ -14,7 +14,8 @@
 //! every host that runs it. Without it the limit is refused at its
 //! `rate_limits`. Every build refuses a rate limit one of whose amounts
 //! times `share` is under 1, at that amount, and seconds of burst outside 1
-//! to 60, at that word.
+//! to 60, at that word. Under a host that states no request's tenant a
+//! limit's amounts for a tenant are refused, at the limit's `tenants`.
 
 use std::{collections::BTreeMap, fmt};
 
@@ -76,6 +77,11 @@ const LIMIT_ON: &str = "a rate limit of an admission that a binding names";
 /// has room there on a full counter alone, and each one behind it waits
 /// more than a minute of refill.
 const AMOUNT_UNDER_ONE: &str = "a rate limit's amount that times `share` is under 1";
+
+/// What this build lacks under a host that states no request's tenant: the
+/// amounts that a limit states for a tenant would be nobody's there.
+const TENANTS_WITH_NO_TENANT: &str =
+    "a rate limit's amounts for a tenant, under a host that states no tenant";
 
 /// What this build lacks under a host that states no request's tenant: an
 /// order by tenant would find every ticket in the one line there.
@@ -296,8 +302,16 @@ pub(super) fn check_admissions(
         if admission.holds() && !host.holds_requests {
             deferred.note(at.sub("scheduler").field("mode"), ENFORCE_WITH_NO_HOLD);
         }
-        // A queue's order by tenant under a host that states no request's
-        // tenant: the first queue of the list that says it.
+        // A limit's amounts for a tenant under a host that states no
+        // request's tenant: the first limit of the list that writes one.
+        let names = |limit: &AdmissionRateLimit| !limit.tenants.is_empty();
+        let mut limits = admission.rate_limits.iter();
+        if let Some(index) = limits.position(names).filter(|_| !host.states_tenants) {
+            let path = format!("{}.rate_limits[{index}].tenants", at.0);
+            deferred.note(path, TENANTS_WITH_NO_TENANT);
+        }
+        // The same rule for a queue's order by tenant: the first queue of
+        // the list that says it.
         let fair = |queue: &AdmissionQueue| queue.order == Some(QueueOrder::TenantFair);
         let mut queues = admission.scheduler.iter().flat_map(|held| &held.queues);
         if let Some(index) = queues.position(fair).filter(|_| !host.states_tenants) {

@@ -356,10 +356,13 @@ fn resolve_signals(signals: &BTreeMap<String, SignalSpec>) -> Arc<[SignalColumn]
 /// The `tenants` section's checks, each refused by the path `tenants`: an
 /// id of at least one character, and at most [`super::MAX_TENANTS`] ids
 /// beside the key `"*"`. `told` says that the host states each request's
-/// tenant and its band ([`Stated`]). A section that writes an entry is
-/// noted in `deferred` under any other host: there the engine would cut by
-/// a fact it is not told. It is noted in a build without the engine over
-/// worker lists too: that engine is the one that cuts a request's band.
+/// tenant and its band ([`Stated`]). A section one of whose entries states
+/// a highest band is noted in `deferred` under any other host: there the
+/// engine would cut by a fact it is not told. It is noted in a build
+/// without the engine over worker lists too: that engine is the one that
+/// cuts a request's band. An entry that states no band cuts none: it lists
+/// its tenant, for a rate limit to name
+/// ([`check_limits`](admission::check_limits)).
 fn check_tenants(spec: &PolicySpec, told: bool, deferred: &mut Deferred) -> Result<(), SpecError> {
     let tenants = &spec.tenants;
     if tenants.contains_key("") {
@@ -377,7 +380,8 @@ fn check_tenants(spec: &PolicySpec, told: bool, deferred: &mut Deferred) -> Resu
             max: super::MAX_TENANTS,
         });
     }
-    if !tenants.is_empty() && !(told && cfg!(feature = "in-process")) {
+    let cuts = tenants.values().any(|tenant| tenant.max_priority.is_some());
+    if cuts && !(told && cfg!(feature = "in-process")) {
         deferred.note("tenants".to_owned(), "a tenant's highest band");
     }
     Ok(())
