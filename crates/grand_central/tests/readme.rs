@@ -620,30 +620,51 @@ fn the_rate_limit_examples_run_under_a_host_that_states_tenants() {
             let named = spec.admissions.iter().find(|(name, admission)| {
                 spec.names_admission(name) && !admission.rate_limits.is_empty()
             });
-            let (admission, _) = named.expect("a binding names an admission with rate limits");
+            let (admission, limited) =
+                named.expect("a binding names an admission with rate limits");
             let stock = spec.validate().err().map(|error| error.to_string());
             let refused = spec
                 .validate_in(&stating, &[])
                 .err()
                 .map(|error| error.to_string());
+            // A named tenant's amounts need a host that states each
+            // request's tenant: the stock catalog refuses them at the
+            // limit's `tenants`, ahead of every other word of a build.
+            let named = limited
+                .rate_limits
+                .iter()
+                .position(|limit| !limit.tenants.is_empty());
+            let entries = named.map(|at| {
+                format!(
+                    "admissions.{admission}.rate_limits[{at}].tenants: a rate limit's amounts for a tenant, under a host that states no tenant is not in this build"
+                )
+            });
             // The engine over worker lists counts a limit. A build without
             // it refuses a limit of an admission that a binding names, at
             // its `rate_limits`.
             #[cfg(feature = "in-process")]
             {
-                let expected = if spec.tenants.is_empty() {
-                    let matched = spec
-                        .bindings
-                        .iter()
-                        .position(|binding| binding.matcher.tenant.is_some());
-                    matched.map(|at| {
-                        format!(
-                            "bindings[{at}].match.tenant: the tenant matcher is not in this build"
-                        )
+                let bands = spec
+                    .tenants
+                    .values()
+                    .any(|tenant| tenant.max_priority.is_some());
+                let matched = spec
+                    .bindings
+                    .iter()
+                    .position(|binding| binding.matcher.tenant.is_some());
+                let expected = entries
+                    .or_else(|| {
+                        bands.then(|| {
+                            "tenants: a tenant's highest band is not in this build".to_owned()
+                        })
                     })
-                } else {
-                    Some("tenants: a tenant's highest band is not in this build".to_owned())
-                };
+                    .or_else(|| {
+                        matched.map(|at| {
+                            format!(
+                                "bindings[{at}].match.tenant: the tenant matcher is not in this build"
+                            )
+                        })
+                    });
                 assert_eq!(
                     stock, expected,
                     "the stock catalog on {admission} of the {name}"
@@ -659,7 +680,11 @@ fn the_rate_limit_examples_run_under_a_host_that_states_tenants() {
                     "admissions.{admission}.rate_limits: a rate limit of an admission that a binding names is not in this build"
                 );
                 assert_eq!(refused.as_deref(), Some(expected.as_str()), "{name}");
-                assert_eq!(stock, refused, "the stock catalog on the {name}");
+                assert_eq!(
+                    stock,
+                    entries.or(refused),
+                    "the stock catalog on the {name}"
+                );
             }
         }
     }

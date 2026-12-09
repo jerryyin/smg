@@ -55,7 +55,7 @@ These rules hold for the whole spec:
 | `signals` | Named values of a worker's report. See [Signals](#signals). | Empty |
 | `plugins` | The plugins the profiles name, each loaded by the host. See [Plugins](#plugins). | Empty |
 | `admissions` | The admissions the bindings name, by name. See [Admissions](#admissions). | Empty |
-| `tenants` | The highest priority band of a tenant, by the tenant's id. See [Tenants](#tenants). | Empty |
+| `tenants` | The tenants a rate limit may name, and each tenant's highest priority band where one is set. See [Tenants](#tenants). | Empty |
 | `plans.pd-pair` | The rules of a pair. See [Prefill and decode](#prefill-and-decode). | See there |
 | `bindings` | The bindings, in order. See [Bindings](#bindings). | Empty |
 | `explain.sample` | Each deciding thread keeps every Nth decision it counts, a pick or a refusal (a shed), for explain. The count can start over: see [Explain](metrics.md#explain). N is 0 to 4294967295. | `0`: keeps none |
@@ -440,14 +440,18 @@ One that is on, with its scheduler in `count-only`, runs in an SMG gateway, in t
 The engine judges each request of a held band against the load limits and counts it as `passed` or `would-hold`.
 It places the request at once.
 
-A limit of one that is on runs in the same three hosts.
+A rate limit of one that is on runs in the same three hosts.
 The engine charges each request once, at its first decision: one request, and the size its host states of its body.
-A limit in `enforce` refuses a request it has no room for: the engine sheds it under the name `admission-limit`, with a retry hint, and charges it nowhere.
+A retry, a ticket's turn and a later ask for the same request spend nothing more.
+
+If any limit has no room, the engine sheds the request under `admission-limit` with a retry hint.
+The request spends nothing in any limit and takes no ticket or worker.
 An SMG gateway answers that shed 429 under `policy_rate_limit_exceeded`, with the hint as `Retry-After` unless it is zero.
-The engine counts each request by each limit's answer: `passed`, `refused`, `would-refuse`, `no-tenant` or `past-bound`.
+The refusal names the first amount that had no room (`requests`, `tokens` or `output_tokens`).
+The engine counts each limit's `passed`, `refused` and `past-bound` results, with an `amount` label on `refused`.
 
 The standalone service charges a request at the ask it decides, by the size the ask states.
-It counts each limit's whole amount, once for every gateway, and reads no `share`.
+It counts each tenant's whole budget across all its gateways and reads no `share`.
 A gateway under it still counts what it decides alone, by its `share`.
 
 Under `count-only` at a `share` of 1 a judged request keeps no part of a load limit booked: its part reaches the load limit at its send.
@@ -518,14 +522,15 @@ admissions:                          # at most 16
   batch:                             # an example name
     share: 1                         # the part of the room and of the budgets one host may use
     rate_limits:                     # at most 4; each a budget for a minute
-      - by: tenant                   # tenant | admission
-        requests_per_minute:         # unset = no budget
+      - requests_per_minute:         # unset = no budget; a limit states one amount at least
         tokens_per_minute:
-        uncached_tokens_per_minute:
-        cached_tokens_per_minute:
         output_tokens_per_minute:
         burst_s: 60                  # 1 to 60; the seconds of each amount that a counter holds
-        mode: count-only             # count-only | enforce
+        tenants:                     # a tenant's own amounts, by an id that the section tenants lists
+          "auth:batch":              # an example id
+            requests_per_minute:     # unset = the limit's amount; an entry states one amount at least
+            tokens_per_minute:
+            output_tokens_per_minute:
     load_limits:                     # at most 4; what the workers can hold
       - pool:                        # single | prefill | decode | encode; default the one side of single
         used:                        # required; the two terms are an example
@@ -570,18 +575,22 @@ A load limit reads one pool as the filter `has-room` reads one worker:
 | `headroom` | The share of the capacity kept free, from 0 to under 1. | `0` |
 | `reopen` | The share of the ceiling at which a crossed load limit clears: above 0, at most 1. | `0.9` |
 
-A limit is a budget for a minute:
+A rate limit gives each tenant its own budget for a minute.
+The limit states at least one amount of its own.
+Requests that state no tenant share one budget of the limit's own amounts.
 
 | Field | What it holds | Default |
 |---|---|---|
-| `by` | Whose budget it is: each `tenant`'s own, or the `admission`'s as a whole. | `tenant` |
 | `requests_per_minute` | The budget in requests, from 1 to 4294967295. | No budget |
 | `tokens_per_minute` | The budget in tokens of every kind together, from 1 to 4294967295. | No budget |
-| `uncached_tokens_per_minute` | The budget in uncached input tokens, from 1 to 4294967295. | No budget of its own |
-| `cached_tokens_per_minute` | The budget in cached input tokens, from 1 to 4294967295. | No budget of its own |
 | `output_tokens_per_minute` | The budget in output tokens, from 1 to 4294967295. | No budget of its own |
 | `burst_s` | The seconds of each amount that a limit's counter holds, from 1 to 60. | `60` |
-| `mode` | `count-only` judges and counts. `enforce` also refuses. | `count-only` |
+| `tenants` | Amounts for named tenants, by id. Each entry sets one or more of the three amounts above, with the same bounds. | Empty |
+
+A tenant uses its entry's amounts and takes any missing amounts from the limit.
+The limit's `burst_s` and the admission's `share` apply to every tenant.
+At a good end, `tokens_per_minute` corrects the prompt charge if the request reports its true count.
+Reported answer tokens count toward each token budget that applies.
 
 A scheduler holds requests for the admission's load limits:
 
@@ -716,7 +725,7 @@ A queue states what the scheduler keeps for a range of bands:
 
 - A ticket's tenant is its request's, as `match.tenant` reads one.
   Requests that state no tenant share one line, which takes turns as one tenant.
-  A host that states no tenant refuses the word as not in this build, as it refuses a rate limit by tenant.
+  A host that states no tenant refuses the order in an admission that is on.
 
 - A pass goes down the ring once: it ends at the ring's end, or once 32 tenants gave no turn.
   A tenant that took a turn stands at the ring's back, where the pass comes to it again.
@@ -766,10 +775,18 @@ A queue states what the scheduler keeps for a range of bands:
 
 - Under `sent.uncached_tokens` an end frees the request's real remainder, which can be less than its booked estimate: the room is then owed.
 
-- A limit states one amount at least, of the five.
-  A request that states no tenant passes a limit by tenant uncounted, and so does a new tenant past 65,536 of one limit.
+- Each limit keeps counters for up to 65,536 tenants.
+  A new tenant past that bound passes the limit uncounted (`past-bound`), and the log says so once per document.
+  Requests that state no tenant draw on their shared budget outside that table.
 
-- A budget of one kind of token runs in a host's own process and under a controller: [the rate limit](rate-limit.md#three-kinds-of-tokens) says what each kind is.
+- Inside a rate limit or a tenant's entry, the reader reports “unknown field” for `by`, `mode`, `uncached_tokens_per_minute` or `cached_tokens_per_minute`.
+
+- A limit or tenant entry with no amount is refused at its own path.
+  The refusal asks for “one amount at least: `requests_per_minute`, `tokens_per_minute` or `output_tokens_per_minute`”.
+  For zero, the refusal asks for “a whole number from 1 to 4294967295” at the amount's path.
+
+- An unlisted id or `*` is refused at the limit's `tenants`.
+  The refusal asks for “the id of a tenant that the document's `tenants` lists, and not `*`”.
 
 - A binding names an admission of the section: `admission: NAME`.
 
@@ -818,14 +835,16 @@ An admission that is on is refused as not in this build in these cases:
 
 - A scheduler's `mode: enforce`, under a host that does not hold requests.
 
-- A limit's `mode: enforce`, where an amount times the `share` is under 1.
+- A rate limit's amount that times the `share` is under 1, a named tenant's amount too.
+  The refusal stands at the amount's own path, and a limit's own amounts are checked ahead of its tenants'.
 
 - A load limit of the `encode` pool whose `used` names a `sent.` term.
   No count takes an encoder's send.
 
 - Two bindings that name it whose profiles of one side state another `sent_ttl_ms` or `sent_report_delay_ms`, where it has a load limit.
 
-- A limit by `tenant`, under a host that states no tenant.
+- A rate limit's amounts for a named tenant, under a host that states no tenant.
+  Such a host runs a limit that names no tenant, and counts every request under the one shared budget.
 
 - A queue's `order: tenant-fair`, under a host that states no tenant.
 
@@ -902,8 +921,8 @@ The standalone service states bands too.
 Its engine's load limits read each publication of its own load monitor, and its metrics page shows the same families.
 
 An admission may state limits alone.
-Here each tenant has 600 requests and two million tokens a minute, and all tenants together have thirty million tokens.
-No binding names the admission, so it is off and nothing is counted:
+Here each tenant has 600 requests and two million tokens a minute, except that `auth:batch` has thirty million tokens.
+No binding names the admission, so the limit counts nothing.
 
 ```yaml
 apiVersion: smg.policy/v1
@@ -912,28 +931,30 @@ profiles:
     filter: [healthy, not-overloaded, not-tried]
     score: [least-load]
     pick: best
+tenants:
+  "auth:batch": {}
 admissions:
   shared:
     rate_limits:
       - requests_per_minute: 600
         tokens_per_minute: 2000000
-      - by: admission
-        tokens_per_minute: 30000000
+        tenants:
+          "auth:batch": { tokens_per_minute: 30000000 }
 bindings:
   - match: { model: "*" }
     profile: default
 ```
 
-Each limit leaves `mode` out and reads its default, `count-only`, and the first leaves `by` out and reads `tenant`.
+When a binding names this admission, requests that state no tenant share 600 requests and two million tokens a minute.
 
 [The admission step](admission.md) is the hold's design.
 This section is five of its pieces: its shape, the load limits under `count-only`, a gateway's reads, the hold under `enforce`, and the gateway's hold.
 A controller's own load limits are the first part of its sixth.
-[The rate limit](rate-limit.md) is the limit's design, and this section is the shape of its list and its counter under `count-only`.
+[The rate limit](rate-limit.md) is the limit's design.
 
 ## Tenants
 
-`tenants` states the highest priority band of a tenant, by the tenant's id.
+`tenants` lists the tenant ids a rate limit may name and can set a highest priority band for each.
 The engine cuts the band that a request states to its tenant's `max_priority`, ahead of every match.
 So a binding's `match.priority`, an admission's range, its counts and a plugin all read the cut band.
 
@@ -950,6 +971,8 @@ tenants:
   An empty id is refused.
   The section lists 1,024 ids at most.
 
+- A rate limit finds the amounts of a tenant that it names by the fingerprint alone.
+
 - `max_priority` is a band: a signed 32-bit integer.
   A request that states a higher band is decided in that band, and one that states a lower band keeps its own.
   An entry with no `max_priority` bounds nothing.
@@ -959,8 +982,9 @@ tenants:
   With no such key, the section bounds only the tenants it names.
 
 - The section stands with an admission or with none.
-  It needs a host that states each request's tenant and its band.
-  Any other host refuses it by the path `tenants`, and so does a build without the `in-process` feature.
+  Every host accepts a list of ids with empty entries.
+  A `max_priority` needs the `in-process` feature and a host that states each request's tenant and band.
+  Otherwise the refusal at `tenants` says “a tenant's highest band”.
 
 - The standalone service cuts the band of each ask by its own spec, with one table for every gateway.
   A gateway under it sends the band as its request states it.
@@ -1289,16 +1313,18 @@ The refusal names that field, the setting, its file and the reason.
 Under any other spec the gateway starts and says one warning.
 A spec its controller pushes later is not held to the refusal: every request is in band 0 under it.
 
-Four limits stand.
+Five limits stand.
 
 - A tenant is compared by a 64-bit fingerprint of its key.
   The gateway hands the engine no text of it, and a plugin sees the fingerprint alone.
   Where the gateway asks its controller, the ask states that fingerprint and the band, and no text of the key.
 
-- The gateway reads a caller only where the spec reads it.
-  A plugin sees a tenant's fingerprint under a `match.tenant`, a canary by `tenants` or the section [`tenants`](#tenants).
-  It sees a band under a `match.priority`, an admission that is on or that section.
-  Under any other spec it sees neither.
+- The gateway reads a caller's tenant only where the spec reads it.
+  A plugin sees a tenant's fingerprint under a `match.tenant`, a canary by `tenants`, or a rate limit or a `tenant-fair` queue of an admission that is on.
+
+- It reads a caller's band only where the spec reads one.
+  A plugin sees a band under a `match.priority` or a load limit of an admission that is on.
+  An entry of [`tenants`](#tenants) that states a highest band shows a plugin both, and under any other spec it sees neither.
 
 - A request of a route that resolves no tenant states no caller, as a deep health probe does.
   It is of no tenant and in band 0.
@@ -3007,10 +3033,10 @@ The validator checks each reserved field for shape and refuses its active use.
 | `admissions.NAME` | A load limit in an admission that a binding names, under a host that states no band. | See [Admissions](#admissions). |
 | `admissions.NAME.scheduler.mode` | `enforce`, under a host that does not hold requests. | `count-only`. |
 | `admissions.NAME.rate_limits` | A limit of an admission that is on, in a build without the `in-process` feature. | See [Admissions](#admissions). |
-| `admissions.NAME.rate_limits[N].by` | `tenant` in an admission that is on, under a host that states no tenant. | `tenant` or `admission`. |
+| `admissions.NAME.rate_limits[N].tenants` | Tenant entries in an admission that is on, under a host that states no tenant. | Amounts by listed tenant id. |
 | `admissions.NAME.scheduler.queues[N].order` | `tenant-fair` in an admission that is on, under a host that states no tenant. | `fifo`, `first-fit`, `best-fit`, `smallest-first` or `tenant-fair`. |
-| `admissions.NAME.rate_limits[N].mode` | `enforce`, in an admission that is on, where an amount times `share` is under 1. | A larger amount, or `count-only`. |
-| `tenants` | An entry, under a host that states no tenant or no band, or in a build without the `in-process` feature. | See [Tenants](#tenants). |
+| `admissions.NAME.rate_limits[N].AMOUNT`, `admissions.NAME.rate_limits[N].tenants.ID.AMOUNT` | An amount times `share` under 1 in an admission that is on. | A whole number from 1 to 4294967295. |
+| `tenants` | A `max_priority` under a host that states no tenant or no band, or in a build without the `in-process` feature. | See [Tenants](#tenants). |
 | `sessions.issue_session_id` | `true` in a host that issues no id. | See [A session id the engine issues](#a-session-id-the-engine-issues). |
 
 ## Plans
