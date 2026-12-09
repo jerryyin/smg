@@ -1067,6 +1067,7 @@ jobs:
               - 'crates/engine_servicer/**'
               - 'crates/mock_worker/**'
               - 'crates/gateway_perf/**'
+              - 'crates/gateway_e2e/**'
               - 'crates/protocols/**'
               - 'crates/worker/**'
               - 'crates/workflow/**'
@@ -1393,6 +1394,7 @@ jobs:
               ("crates/grpc_client/go/**",                       NONE),
               ("crates/mock_worker/**",                          NONE),
               ("crates/gateway_perf/**",                         NONE),
+              ("crates/gateway_e2e/**",                          NONE),
               # the Gateway API crate: the gateway does not link it yet
               ("crates/gateway_api/**",                          NONE),
               # the Grand Central crate: the gateway links it, and its engine decides
