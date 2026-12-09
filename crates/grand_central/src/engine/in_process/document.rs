@@ -1616,12 +1616,14 @@ impl InProcess {
                 self.word_caught(|| new.membership_stages_at(&joined, &|| 0));
             });
         }
-        next.spec.engine().succeed(standing.spec.engine());
+        next.spec
+            .engine()
+            .succeed_but_limits(standing.spec.engine());
         if let Some(ids) = &ids {
             self.told(&new, &Membership::Snapshot(ids));
         }
         // The limits take over here, behind the last word this call tells
-        // a stage, and each standing limit settles its counters first:
+        // a stage, and the standing limits settle their counters first:
         // the standing amounts pay the time a counter idled under them,
         // the stages' words above too, and the next document's amounts
         // pay the time behind this instant alone. A limit that takes a
@@ -1631,7 +1633,8 @@ impl InProcess {
         if standing.charges {
             let stood = standing.spec.engine().admitted();
             if let (Some(own), Some(stood)) = (engine.admitted(), stood) {
-                own.succeed_limits(stood, self.clock.micros(Instant::now()));
+                stood.settle(self.clock.micros(Instant::now()));
+                own.succeed_limits(stood);
             }
         }
         let (number, words) = (next.applied, next.words());

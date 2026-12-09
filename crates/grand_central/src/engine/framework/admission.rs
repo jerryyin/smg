@@ -2550,26 +2550,39 @@ impl Admitted {
         }
     }
 
+    /// Settles the counters of every limit at `now`, the engine's clock in
+    /// microseconds, each by its limit's own amounts ([`Limit::settle`]).
+    /// The engine calls it on the standing document's admissions where it
+    /// applies the next document, right ahead of the limits' take-over
+    /// ([`Self::succeed_limits`]): the standing amounts pay the time a
+    /// counter idled under them, the next document's amounts pay the time
+    /// behind `now` alone, and a limit that takes a copy of its counters
+    /// takes them settled.
+    pub(crate) fn settle(&self, now: u64) {
+        for limited in &self.limited {
+            for limit in &limited.limits {
+                limit.settle(now);
+            }
+        }
+    }
+
     /// The limits' part of a take-over. A limit goes on from the limit at
     /// its place in the list of the admission of its name
     /// ([`Limit::succeed`]): what a tenant spent under the standing
-    /// document is spent under this one. The standing limit settles its
-    /// counters first, at `now`, the engine's clock in microseconds
-    /// ([`Limit::settle`]): its amounts pay the time a counter idled under
-    /// it, this engine's amounts pay the time behind `now` alone, and a
-    /// limit that takes a copy of its counters takes them settled.
+    /// document is spent under this one.
     ///
-    /// The engine calls it where it applies the next document, behind the
-    /// last word it tells a stage there: the time a stage takes over a
-    /// word is paid by the standing amounts.
-    pub(crate) fn succeed_limits(&self, standing: &Self, now: u64) {
+    /// The engine's apply calls it behind the last word it tells a stage,
+    /// with the standing limits settled right ahead ([`Self::settle`]): the
+    /// time a stage takes over a word is paid by the standing amounts. A
+    /// host that swaps bare engines has it called with the rest of the
+    /// take-over (`Engine::succeed`).
+    pub(crate) fn succeed_limits(&self, standing: &Self) {
         for own in &self.limited {
             let mut stood = standing.limited.iter();
             let Some(stood) = stood.find(|stood| stood.name == own.name) else {
                 continue;
             };
             for (own, stood) in own.limits.iter().zip(stood.limits.iter()) {
-                stood.settle(now);
                 own.succeed(stood);
             }
         }

@@ -10,7 +10,10 @@ use super::Admitted;
 use crate::{
     document::spec::PolicySpec,
     engine::{
-        framework::limits::{judge, Limit},
+        framework::{
+            limits::{judge, Limit},
+            Engine,
+        },
         records::DecisionClock,
     },
 };
@@ -115,7 +118,7 @@ fn a_limit_goes_on_at_its_place_under_its_admissions_name() {
     ];
     next.limit("budget", kept, [0]);
     next.limit("other", vec![requests(3)], [1]);
-    next.succeed_limits(&standing, 0);
+    next.succeed_limits(&standing);
     assert_eq!(
         counted(&next, "budget"),
         [(3, 1, 0), (0, 0, 0), (0, 0, 0)],
@@ -141,6 +144,30 @@ fn a_limit_goes_on_at_its_place_under_its_admissions_name() {
         "one counter under both documents"
     );
     assert_eq!(counted(&next, "budget")[0], (5, 4, 0));
+}
+
+/// A host that swaps bare engines by the engine's own take-over has the
+/// limits go on with the rest: what was spent under the standing engine
+/// is spent under the next.
+#[test]
+fn the_engines_own_take_over_keeps_what_a_limit_spent() {
+    let limited = |amount: u32| {
+        let preset = PolicySpec::preset("round_robin").expect("a built-in preset");
+        let mut engine = preset.validate().expect("the preset validates");
+        let mut admitted = Admitted::new(1, u64::MAX);
+        admitted.limit("budget", vec![requests(amount)], [0]);
+        engine.admit(admitted);
+        engine
+    };
+    let limit_of = |engine: &Engine| {
+        let admitted = engine.admitted().expect("an admission");
+        admitted.limits_of(0)[0].passes(4, 0)
+    };
+    let standing = limited(3);
+    assert_eq!(limit_of(&standing), 3, "three of four find room");
+    let next = limited(5);
+    next.succeed(&standing);
+    assert_eq!(limit_of(&next), 2, "three of the new five were spent");
 }
 
 /// The upkeep's pass drops each tenant's counter once it has
