@@ -575,8 +575,8 @@ pub(super) fn measured<'h>(
             stretch::<true, _>(run, &|| (), &turn),
         )
     };
-    assert_eq!(rate.placed, rate.turns, "a worker takes it");
-    assert_eq!(times.placed, times.turns, "a worker takes it");
+    assert_eq!(rate.placed, rate.turns, "{}", admitted::unplaced(run));
+    assert_eq!(times.placed, times.turns, "{}", admitted::unplaced(run));
     print!(
         "cell={} workers={} callers={} seconds={} decisions={} decisions_per_s={:.0} ns_per_decision={:.1} allocations_per_decision={:.4} spans={} p50_ns={} p99_ns={} clock_ns={}",
         run.cell.name,

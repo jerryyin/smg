@@ -554,22 +554,17 @@ pub(super) fn refuses(run: &Run) -> bool {
 /// pass every request: its requests, its tokens and its output's tokens.
 const BUDGET: u64 = 4_000_000_000;
 
-/// Stops a counted run whose ends would state more tokens than one budget
-/// holds. The requests of no tenant share one counter (`--limit
-/// no-tenant`), so the limit would refuse the run's later requests, and
-/// the run would stop mid-way under a line that names no limit. A run by
-/// the clock states no count of decisions ahead: `--end-tokens 1` keeps
-/// one inside its budget.
-pub(super) fn fits_one_budget(run: &Run) {
-    let shared = run.limit == Some(Limit::NoTenant) && run.limit_tokens && !run.limit_elsewhere;
-    if !shared || refuses(run) || run.seconds != 0 {
-        return;
+/// What a run says of a request that no worker took, where it stops on
+/// one. Under a limit that is to pass every request, the limit refused
+/// it: the run's requests spent a budget, which one counter holds for
+/// every request of no tenant and for every request of one tenant. The
+/// words then name the limit and the switches that keep a run inside.
+pub(super) fn unplaced(run: &Run) -> &'static str {
+    if run.limit.is_some() && !refuses(run) {
+        "a worker takes it: under --limit, a request that no worker took was refused by a budget the run spent (fewer --decisions or --callers, or a smaller --end-tokens)"
+    } else {
+        "a worker takes it"
     }
-    let stated = run.decisions * run.callers as u64 * u64::from(super::end_tokens());
-    assert!(
-        stated <= BUDGET,
-        "--limit no-tenant: the run's ends state {stated} tokens and its one budget holds {BUDGET}: fewer --decisions or --callers, or a smaller --end-tokens"
-    );
 }
 
 /// Writes the run's admission into `document` and names it at the cell's
