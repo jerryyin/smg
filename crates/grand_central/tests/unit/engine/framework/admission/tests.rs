@@ -37,7 +37,6 @@ use crate::{
 
 mod charged;
 mod limited;
-mod measure;
 mod reserved;
 mod shared;
 mod signals;

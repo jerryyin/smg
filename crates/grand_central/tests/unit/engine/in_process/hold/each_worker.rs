@@ -24,13 +24,15 @@ fn single(limits: &[Value]) -> Value {
     json!(limits)
 }
 
-/// One load limit: `limit` for each worker, on the sum of `metrics`.
+/// One load limit: `limit` for each worker, on the sum of `metrics`. It
+/// reopens at the limit itself: a worker has room again as soon as its
+/// load stands under it.
 fn limit(limit: u64, metrics: &[&str]) -> Value {
     let mut used = json!({});
     for &name in metrics {
         used[name] = json!(1);
     }
-    json!({ "used": used, "capacity_per_worker": limit })
+    json!({ "used": used, "capacity_per_worker": limit, "reopen": 1 })
 }
 
 /// `document` whose reports stay fresh for a minute.
