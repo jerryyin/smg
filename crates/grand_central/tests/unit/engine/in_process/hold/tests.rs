@@ -51,6 +51,7 @@ use crate::{
 
 mod bands;
 mod decode_call;
+mod each_worker;
 mod limits;
 mod order;
 mod put_out;
