@@ -10094,24 +10094,14 @@ impl Engine {
     /// standing engine tells it from the copy's read on, a rank's first
     /// send too (`DispatchCredit::copy_told`).
     ///
-    /// An admission's rate limits take over here too, each from the limit
-    /// at its place under the standing engine (`Admitted::succeed_limits`).
-    /// The engine in its host's process alone charges them, and its apply
-    /// has them take over apart, settled, behind its last word to a stage
-    /// (`Self::succeed_but_limits`).
+    /// An admission's rate limits take no part in this call. A limit's
+    /// counters are dated on the clock of the engine that charges them,
+    /// the one in its host's process, and this call reads no clock: a
+    /// counter taken over here would be filled again by another clock's
+    /// time. That engine's apply has them take over, settled, on its one
+    /// clock (`Admitted::succeed_limits`). Under an engine made anew a
+    /// limit starts full.
     pub fn succeed(&self, standing: &Engine) {
-        self.succeed_but_limits(standing);
-        #[cfg(feature = "in-process")]
-        if let (Some(own), Some(stood)) = (&self.admitted, &standing.admitted) {
-            own.succeed_limits(stood);
-        }
-    }
-
-    /// [`Self::succeed`] less the rate limits' part. The apply of an
-    /// engine in its host's process runs it where that call stands, and has
-    /// the limits take over later, behind its last word to a stage: a
-    /// limit takes its counters over once.
-    pub(crate) fn succeed_but_limits(&self, standing: &Engine) {
         self.succeed_counts(standing);
         #[cfg(feature = "in-process")]
         if let (Some(own), Some(stood)) = (&self.admitted, &standing.admitted) {

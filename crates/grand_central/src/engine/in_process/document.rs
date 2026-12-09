@@ -1616,9 +1616,7 @@ impl InProcess {
                 self.word_caught(|| new.membership_stages_at(&joined, &|| 0));
             });
         }
-        next.spec
-            .engine()
-            .succeed_but_limits(standing.spec.engine());
+        next.spec.engine().succeed(standing.spec.engine());
         if let Some(ids) = &ids {
             self.told(&new, &Membership::Snapshot(ids));
         }

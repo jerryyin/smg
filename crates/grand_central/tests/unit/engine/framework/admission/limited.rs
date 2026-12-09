@@ -146,11 +146,12 @@ fn a_limit_goes_on_at_its_place_under_its_admissions_name() {
     assert_eq!(counted(&next, "budget")[0], (5, 4, 0));
 }
 
-/// A host that swaps bare engines by the engine's own take-over has the
-/// limits go on with the rest: what was spent under the standing engine
-/// is spent under the next.
+/// The engines' own take-over reads no clock, and a limit's counters are
+/// dated on the clock of the engine that charges them. So that call
+/// leaves the limits alone: under an engine made anew a limit starts
+/// full. The apply's own step carries them (`Admitted::succeed_limits`).
 #[test]
-fn the_engines_own_take_over_keeps_what_a_limit_spent() {
+fn the_engines_own_take_over_leaves_a_limit_its_counters() {
     let limited = |amount: u32| {
         let preset = PolicySpec::preset("round_robin").expect("a built-in preset");
         let mut engine = preset.validate().expect("the preset validates");
@@ -167,7 +168,7 @@ fn the_engines_own_take_over_keeps_what_a_limit_spent() {
     assert_eq!(limit_of(&standing), 3, "three of four find room");
     let next = limited(5);
     next.succeed(&standing);
-    assert_eq!(limit_of(&next), 2, "three of the new five were spent");
+    assert_eq!(limit_of(&next), 4, "the next engine's limit starts full");
 }
 
 /// The upkeep's pass drops each tenant's counter once it has

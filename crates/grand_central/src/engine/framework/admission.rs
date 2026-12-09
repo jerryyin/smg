@@ -2573,9 +2573,10 @@ impl Admitted {
     ///
     /// The engine's apply calls it behind the last word it tells a stage,
     /// with the standing limits settled right ahead ([`Self::settle`]): the
-    /// time a stage takes over a word is paid by the standing amounts. A
-    /// host that swaps bare engines has it called with the rest of the
-    /// take-over (`Engine::succeed`).
+    /// time a stage takes over a word is paid by the standing amounts. No
+    /// other call takes a limit over: the counters are dated on that
+    /// engine's clock, which the engines' own take-over reads nothing of
+    /// (`Engine::succeed`).
     pub(crate) fn succeed_limits(&self, standing: &Self) {
         for own in &self.limited {
             let mut stood = standing.limited.iter();
