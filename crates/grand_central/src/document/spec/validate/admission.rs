@@ -254,9 +254,10 @@ pub(super) struct Host {
 /// by what `host` says, then by a rate limit with a budget under one
 /// request or one token, then by a rate limit where the build runs none,
 /// and last by the lack of a build without the engine over worker lists.
-/// No host is refused a rate limit for its tenants: under a host that
-/// states no request's tenant every request counts under the one budget
-/// of the requests that state none.
+/// A host that states no request's tenant runs a rate limit too: every
+/// request counts there under the one budget of the requests that state
+/// none. Such a host is refused the amounts that a limit states for a
+/// named tenant alone.
 pub(super) fn check_admissions(
     spec: &PolicySpec,
     signals: &[SignalColumn],

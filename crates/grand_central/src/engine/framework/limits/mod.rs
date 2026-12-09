@@ -134,10 +134,6 @@ const PLAIN: usize = 2;
 /// [`AMOUNTS`].
 const EVERY: usize = AMOUNTS.len();
 
-/// The kind that a limit tells its ends' output tokens under, as its
-/// series names it ([`Counts::told`]).
-pub(crate) const TOLD_KIND: &str = "output";
-
 /// What a request of `tokens` tokens asks of each amount at its decision,
 /// in the order of [`AMOUNTS`]: one request, and its tokens of every kind
 /// together. Of the output it asks nothing: nobody knows an answer's
@@ -1268,9 +1264,9 @@ pub(crate) struct Counts {
     /// is not full again, [`TENANTS`] at the most.
     pub(crate) counters: usize,
     /// The output tokens of the requests the limit charged, as their good
-    /// ends told them ([`TOLD_KIND`]): under a limit that states the
-    /// output's budget. `None` under one that states none: it counts no
-    /// output, and its series show no such row.
+    /// ends told them: under a limit that states the output's budget.
+    /// `None` under one that states none: it counts no output, and its
+    /// series show no such row.
     pub(crate) told: Option<u64>,
 }
 

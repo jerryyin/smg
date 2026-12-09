@@ -28,7 +28,7 @@ use super::{
     admission::{
         self, AdmissionCount, AdmissionResult, PutOutCount, TicketCounts, WAIT_BOUNDS_MICROS,
     },
-    limits::{Counts, RESULTS, TOLD_KIND},
+    limits::{Counts, RESULTS},
     Engine,
 };
 use crate::engine::decision::ShedReason;
@@ -413,7 +413,7 @@ impl Text {
     /// scrape reads a label that is not written as an empty one.
     ///
     /// A limit with a budget of output tokens has one row more: the output
-    /// tokens its ends told, under the `kind` of [`TOLD_KIND`]
+    /// tokens its ends told, under the `kind` of `output`
     /// ([`Counts::told`]). A limit with no such budget has no such row.
     fn limit(&mut self, (admission, limit): (&str, usize), counts: &Counts) {
         let admission = escaped(admission);
@@ -440,7 +440,7 @@ impl Text {
             let tokens = LIMIT_TOKENS.name;
             let _ = writeln!(
                 self.limit_tokens,
-                "{tokens}{{admission=\"{admission}\",rate_limit=\"{limit}\",kind=\"{TOLD_KIND}\"}} {count}"
+                "{tokens}{{admission=\"{admission}\",rate_limit=\"{limit}\",kind=\"output\"}} {count}"
             );
         }
     }

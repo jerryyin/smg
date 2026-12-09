@@ -313,7 +313,7 @@ fn the_schema_names_every_section_and_refuses_unknown_properties() {
         "AdmissionScheduler",
         "AdmissionQueue",
         "AdmissionRateLimit",
-        "RateLimitBy",
+        "TenantRateLimit",
         "BindingAdmission",
         "TenantSpec",
     ] {
@@ -450,17 +450,14 @@ fn the_schema_names_every_section_and_refuses_unknown_properties() {
     assert_eq!(defs["AdmissionRateLimit"].get("required"), None);
     assert_eq!(field("Admission", "load_limits")["maxItems"], 4);
     assert_eq!(field("Admission", "rate_limits")["maxItems"], 4);
-    assert_eq!(
-        field("AdmissionRateLimit", "requests_per_minute")["minimum"],
-        1
-    );
-    assert_eq!(
-        field("AdmissionRateLimit", "tokens_per_minute")["minimum"],
-        1
-    );
-    for kind in ["uncached", "cached", "output"] {
-        let word = format!("{kind}_tokens_per_minute");
-        assert_eq!(field("AdmissionRateLimit", &word)["minimum"], 1, "{word}");
+    for def in ["AdmissionRateLimit", "TenantRateLimit"] {
+        for amount in [
+            "requests_per_minute",
+            "tokens_per_minute",
+            "output_tokens_per_minute",
+        ] {
+            assert_eq!(field(def, amount)["minimum"], 1, "{def}.{amount}");
+        }
     }
     assert_eq!(field("AdmissionQueue", "timeout_ms")["minimum"], 1);
     assert_eq!(field("AdmissionQueue", "timeout_ms")["maximum"], 3_599_999);
