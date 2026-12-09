@@ -485,8 +485,7 @@ impl Loaded<'_, '_> {
                 Said::Dispatched(..),
             ) => {
                 let waker = Waker::from(Arc::new(Names { gateway, lease }));
-                let list = room.put_out_list();
-                let listed = list.and_then(|list| list.list_named(part, pools, band, waker));
+                let listed = admitted.list_named(&room, (part, pools, band), &went(), waker);
                 if let Some(listed) = listed {
                     admitted.keep_out(lease, OfLease::Listed { room, listed });
                 }
@@ -729,11 +728,13 @@ impl InProcess {
         // The call's own request by its seed, and the lease it holds. A
         // request that the call did not place, or placed under no lease, is
         // listed nowhere: a listing ends at its lease's last word.
-        let own = placed.as_ref().ok().and_then(Placement::seed_and_lease);
-        let left = consent.left(own.map(|(seed, _)| seed));
-        let wait = left.zip(own).and_then(|(offer, (_, lease))| {
-            let list = offer.room.put_out_list()?;
-            let listed = list.list(offer.part, offer.pools, offer.band)?;
+        let own = placed.as_ref().ok().and_then(Placement::listed_as);
+        let left = consent.left(own.map(|(seed, ..)| seed));
+        let wait = left.zip(own).and_then(|(offer, (_, lease, on))| {
+            let rooms = self.in_force();
+            let admitted = rooms.spec.engine().admitted()?;
+            let stated = (offer.part, offer.pools, offer.band);
+            let listed = admitted.list_placed(&offer.room, stated, on)?;
             // No lease's number is given twice: a listing that stood under
             // this one is of a lease that ended with no word.
             if let Some(before) = self.listings.keep(lease, &offer.room, &listed) {

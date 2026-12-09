@@ -703,11 +703,6 @@ impl LoadLimitRule {
         self.loads || !self.signals.is_empty() || self.capacity.is_some()
     }
 
-    /// What `part` adds to the load limit's use.
-    fn asked(&self, part: Part) -> f64 {
-        self.terms.sent_requests + f64::from(part.tokens) * self.terms.sent_tokens
-    }
-
     /// The two marks of the load limit for the bands of `level`, on a
     /// worker that can hold `cap` under it ([`Self::part`]): the load at
     /// which the worker is overloaded for those bands, and the load at or
@@ -1173,6 +1168,22 @@ impl LoadLimits {
         closed
     }
 
+    /// The pools in which no worker has room for a band of `level` now,
+    /// one bit a pool: the pools that close the level ([`Self::closed`]).
+    /// An arrival of that band waits for a worker of each, and may put a
+    /// placed request out for one ([`Self::put_out`]).
+    pub(super) fn lacking(&self, level: usize) -> u8 {
+        let mut lacking = 0;
+        for (pool, room) in self.pools.iter().enumerate() {
+            let read = self.ruled & (1 << pool) != 0;
+            let absent = pool == Self::ENCODERS && self.encoders_absent();
+            if read && !absent && self.closed_by(room) & crossed_for(level) != 0 {
+                lacking |= 1 << pool;
+            }
+        }
+        lacking
+    }
+
     /// The levels that one pool closes ([`Self::closed`]).
     fn closed_by(&self, room: &PoolRoom) -> u32 {
         let out = room.turns_out.load(SeqCst);
@@ -1505,6 +1516,40 @@ impl Since {
                 Err(now) => was = now,
             }
         }
+    }
+
+    /// Whether the worker would have room for a band of `level` with
+    /// `part` off it: what an arrival asks of a placed request that it
+    /// may put out ([`LoadLimits::put_out`]). `false` for a worker that
+    /// has room as it stands, and for one that some load limit does not
+    /// count: no request's end gives the arrival a worker there.
+    ///
+    /// Each load limit whose mark of the level the worker stands over is
+    /// asked. One that names a `sent.` term judges the worker as its
+    /// restate does ([`Held::restate`]), with the part taken out of what
+    /// the host put on it, and says no where a count of sends that it
+    /// reads takes no end ([`put_out::ends_free`]). One that reads the
+    /// worker's report alone says yes: the worker's next report states
+    /// the request no more.
+    pub(super) fn frees(&self, level: usize, part: Part, left: i64) -> bool {
+        let word = self.over.load(SeqCst);
+        if word & UNCOUNTED != 0 || has_room(word, level) {
+            return false;
+        }
+        let load_limits = &*self.load_limits;
+        let entries = &load_limits.hold.entries;
+        let rules = load_limits.rules.iter().zip(&*self.stated);
+        rules.enumerate().all(|(at, (rule, stated))| {
+            if word & over_bit(at, level) == 0 || !rule.reads_sends() {
+                return true;
+            }
+            let (held, cap) = stated.read();
+            let added = rule.added(self.on.read()) - rule.added(one(part, left));
+            let (over, back) = rule.marks(entries, level, cap);
+            let stays =
+                load_limits.reaches(over, held, added) || load_limits.exceeds(back, held, added);
+            put_out::ends_free(rule) && !stays
+        })
     }
 
     /// Writes the member's word as its restate judged it, `is`, over the

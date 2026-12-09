@@ -317,8 +317,8 @@ impl Room for LoadLimits {
         Self::ended(self, band, end, waited);
     }
 
-    fn put_out(&self, part: Part, pools: u8, band: i32) -> bool {
-        Self::put_out(self, part, pools, band).is_some()
+    fn put_out(&self, _: Part, _: u8, band: i32) -> bool {
+        Self::put_out(self, band).is_some()
     }
 
     fn sought(&self, band: i32) -> (bool, bool) {
@@ -342,11 +342,10 @@ impl Room for LoadLimits {
 }
 
 /// The room of a request that was put out, as the order of its admission
-/// and model takes it ([`Tickets::handed`]): the load limits, with one
-/// booking that passes over a crossed load limit
-/// ([`LoadLimits::book_handed`]). The first ticket that the order's own
-/// rule gives a turn takes that booking, and every ticket behind it is
-/// refused: one request left, and one enters.
+/// and model takes it ([`Tickets::handed`]): the load limits, for one
+/// booking. The first ticket that the order's own rule gives a turn takes
+/// that booking by the rule of every turn ([`LoadLimits::book`]), and
+/// every ticket behind it is refused: one request left, and one enters.
 struct Handed<'r> {
     room: &'r LoadLimits,
     /// Whether the one booking is still to take.
@@ -354,8 +353,8 @@ struct Handed<'r> {
 }
 
 impl Handed<'_> {
-    /// Has `J` judge `part` with no word of the latch, as [`counted`] has
-    /// it judged with one: while the one booking is still to take.
+    /// Has `J` judge `part` as [`counted`] has it judged, while the one
+    /// booking is still to take.
     fn judged<J: Judges>(&self, part: Part, pools: u8, band: i32) -> bool {
         self.left.get() && counted::<J>(self.room, part, pools, band)
     }
@@ -367,7 +366,7 @@ impl Room for Handed<'_> {
     }
 
     fn book(&self, part: Part, pools: u8, band: i32) -> bool {
-        let booked = self.judged::<BooksHanded>(part, pools, band);
+        let booked = self.judged::<Books>(part, pools, band);
         if booked {
             self.left.set(false);
         }
@@ -375,7 +374,7 @@ impl Room for Handed<'_> {
     }
 
     fn candidate(&self, part: Part, pools: u8, band: i32) -> bool {
-        self.judged::<LooksHanded>(part, pools, band)
+        self.judged::<Looks>(part, pools, band)
     }
 
     fn measure(&self, band: i32) -> Measure {
@@ -428,26 +427,6 @@ impl Room for Handed<'_> {
     /// What this room is handed for is not owed again by it.
     fn owing(&self) -> Option<&LoadLimits> {
         None
-    }
-}
-
-/// The booking of the room of a request put out
-/// ([`LoadLimits::book_handed`]).
-struct BooksHanded;
-
-impl Judges for BooksHanded {
-    fn judge(load_limits: &LoadLimits, part: impl Booked, pools: u8) -> bool {
-        load_limits.book_handed(part, pools)
-    }
-}
-
-/// The look at the room of a request put out
-/// ([`LoadLimits::candidate_handed`]).
-struct LooksHanded;
-
-impl Judges for LooksHanded {
-    fn judge(load_limits: &LoadLimits, part: impl Booked, _: u8) -> bool {
-        load_limits.candidate_handed(part)
     }
 }
 

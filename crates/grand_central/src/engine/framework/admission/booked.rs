@@ -329,14 +329,6 @@ impl BandEntries {
         usize::from(self.reserving) + 1
     }
 
-    /// The least band of the entry whose reserve the bands of `level`
-    /// stand under, the lowest of the reserves over them: the log names
-    /// the level by it. None for the bands above every reserve.
-    pub(crate) fn floor_over(&self, level: usize) -> Option<i32> {
-        let floors = self.floors.get(..usize::from(self.reserving))?;
-        floors.get(level.checked_sub(1)?).copied()
-    }
-
     /// The bit of every level the bands stand at ([`crossed_for`]): the
     /// one bit where no entry reserves.
     pub(crate) const fn every_level(&self) -> u32 {
@@ -698,17 +690,6 @@ impl LoadLimits {
         stands
     }
 
-    /// TEMP: the turn for the room of a request put out; the owed room
-    /// goes with this piece.
-    pub(crate) fn book_handed(&self, part: impl Booked, pools: u8) -> bool {
-        self.book(part, pools)
-    }
-
-    /// TEMP: the look for the room of a request put out.
-    pub(crate) fn candidate_handed(&self, part: impl Booked) -> bool {
-        self.candidate(part)
-    }
-
     /// Whether a turn would stand for a request of the part's band now
     /// ([`Self::book`]), with no count written: the look that a turn takes
     /// at a ticket which may pass an earlier one. The answer is a look:
@@ -843,9 +824,6 @@ pub(crate) trait Booked: Copy {
     /// The part's numbers.
     fn whole(self) -> Part;
 
-    /// Whether the part's load limits read the tokens left to prefill.
-    fn sized(self) -> bool;
-
     /// How many entries reserve room over the part's band
     /// ([`BandEntries::level_of`]). None for a part that states no level
     /// ([`Under`]): it is judged by each load limit's whole ceiling.
@@ -859,11 +837,6 @@ impl Booked for Part {
     #[inline(always)]
     fn whole(self) -> Part {
         self
-    }
-
-    #[inline(always)]
-    fn sized(self) -> bool {
-        false
     }
 }
 
@@ -886,11 +859,6 @@ impl Booked for Left {
         let uncached = if uncached == 0 { tokens } else { uncached };
         Part { tokens, uncached }
     }
-
-    #[inline(always)]
-    fn sized(self) -> bool {
-        true
-    }
 }
 
 /// A part of a band that `level` entries lie over, under an
@@ -911,11 +879,6 @@ impl<B: Booked> Booked for Under<B> {
     #[inline(always)]
     fn whole(self) -> Part {
         self.part.whole()
-    }
-
-    #[inline(always)]
-    fn sized(self) -> bool {
-        self.part.sized()
     }
 
     #[inline(always)]
@@ -1255,6 +1218,35 @@ impl Admitted {
         pools: u8,
         picked: &Target,
     ) -> Booking {
+        let left = if load_limits.sized() {
+            i64::from(Left(part).whole().uncached)
+        } else {
+            0
+        };
+        let mut booking = Booking {
+            on: self.members_of(load_limits, pools, picked),
+            part,
+            left,
+            pools: 0,
+            to_send: false,
+            asked: false,
+        };
+        booking.stands(pools);
+        booking
+    }
+
+    /// The members that a part placed on `picked` stands on in `pools` of
+    /// `load_limits`: the first pool's is the pick's own worker, and the
+    /// decodes' its pair's decode. `None` for a worker that no load limit
+    /// counts there, and for a pool outside `pools`. A booking keeps them
+    /// ([`Self::put_on`]), and so does the entry of a request that an
+    /// arrival may put out ([`Self::list_placed`]).
+    pub(super) fn members_of(
+        &self,
+        load_limits: &Arc<LoadLimits>,
+        pools: u8,
+        picked: &Target,
+    ) -> [Option<Arc<Since>>; 2] {
         let decode = picked
             .pair
             .map(|pair| (pair.decode_id, pair.decode_dp_rank));
@@ -1264,21 +1256,7 @@ impl Admitted {
             named.and_then(|named| self.member_of(load_limits, pool, named))
         };
         let mut on = named.into_iter().enumerate().map(member);
-        let left = if load_limits.sized() {
-            i64::from(Left(part).whole().uncached)
-        } else {
-            0
-        };
-        let mut booking = Booking {
-            on: [on.next().flatten(), on.next().flatten()],
-            part,
-            left,
-            pools: 0,
-            to_send: false,
-            asked: false,
-        };
-        booking.stands(pools);
-        booking
+        [on.next().flatten(), on.next().flatten()]
     }
 
     /// The send of the side whose pool is `pool` was counted on the rank
