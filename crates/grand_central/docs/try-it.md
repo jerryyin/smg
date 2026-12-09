@@ -183,6 +183,21 @@ A *routing key* is a value in the request, here a header, that keeps related req
 Make the key choose the worker: change three places of `policy.yaml`.
 
 ```diff
+--- a/policy.yaml
++++ b/policy.yaml
+@@ -1,15 +1,20 @@
+ apiVersion: smg.policy/v1
++view:
++  routing_key:
++    sources:
++    - header: x-smg-routing-key
+ generation: 1
+ profiles:
+   round_robin:
+     filter:
+     - healthy
+     - not-overloaded
+     - not-tried
 -    score: []
 -    pick: round-robin
 +    score:
@@ -193,15 +208,16 @@ Make the key choose the worker: change three places of `policy.yaml`.
      model: '*'
      phase: []
    profile: round_robin
-+  routing_key:
-+    sources:
-+    - header: x-smg-routing-key
 ```
 
 The whole file now reads:
 
 ```yaml
 apiVersion: smg.policy/v1
+view:
+  routing_key:
+    sources:
+    - header: x-smg-routing-key
 generation: 1
 profiles:
   round_robin:
@@ -217,9 +233,6 @@ bindings:
     model: '*'
     phase: []
   profile: round_robin
-  routing_key:
-    sources:
-    - header: x-smg-routing-key
 explain:
   sample: 1
 ```
@@ -227,8 +240,8 @@ explain:
 The `consistent-hash` scorer hashes each key to one worker, which *owns* that key, and scores the owner highest.
 The `best` picker takes the highest score.
 
-The `routing_key` block says where the key comes from, and it is needed.
-Without it the gateway starts with no complaint, but every score is 0 and a key keeps no worker.
+Every binding reads its key from the header in `view.routing_key`.
+Without that block, this spec starts and every worker scores 0.
 The profile keeps its old name, `round_robin`, only to keep the edit small.
 
 Save the file, and leave the gateway running.
@@ -267,4 +280,4 @@ To stop, press Ctrl-C in each terminal: the gateway stops after five seconds, a 
 | Ask for a decision under the printed spec | 404 `EXPLAIN_SAMPLE_OFF` | Add `explain: { sample: 1 }`, then restart. |
 | Save a spec that the gateway refuses | The old spec keeps running, and one warning in the log gives the reason. | Fix the file, and save it again. |
 | Ask for an id from before an edit or a restart | 404 `DECISION_NOT_KEPT` | Send the request again. |
-| Use `consistent-hash` with no `routing_key` | It starts, and every score is 0. | Add the binding's three `routing_key` lines. |
+| Use `consistent-hash` with no key source | It starts, and every score is 0. | Add `view.routing_key` with the header shown in step 6. |

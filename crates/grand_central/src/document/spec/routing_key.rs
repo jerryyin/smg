@@ -1,10 +1,12 @@
-//! A request's routing key from the sources its binding names (design 3.1).
+//! A request's routing key from the sources its spec names (design 3.1).
 //!
-//! A binding lists where the key comes from, in order: request headers and
-//! the request's own id. The host reads them and the engine reads one key
-//! and no raw header ([`RequestFacts::session_key`]). The derivation is
-//! one function, [`KeySources::derive`], for a host in process and for a
-//! gateway that asks a controller under an address.
+//! A spec lists once, under `view.routing_key`, where the key comes from,
+//! in order: request headers and the request's own id. A spec that writes
+//! no such block leaves the sources to each binding's sessions rule: the
+//! headers the rule names. The host reads them and the engine reads one
+//! key and no raw header ([`RequestFacts::session_key`]). The derivation
+//! is one function, [`KeySources::derive`], for a host in process and for
+//! a gateway that asks a controller under an address.
 //!
 //! A source can also tell one client from another: a header a proxy or a
 //! browser sets. Its key is a second fact, read by
@@ -23,8 +25,8 @@
 //! request in process.
 //!
 //! A sessions rule can have a request that brings no key issued one
-//! (`issue_session_id`). The id is one more source, read behind the
-//! binding's own under a name no request header bears
+//! (`issue_session_id`). The id is one more source of that rule's
+//! binding, read behind the others under a name no request header bears
 //! ([`ISSUED_SESSION`]). A host that issues ids answers that name, and a
 //! request that brings a key is never asked it.
 //!
@@ -158,7 +160,7 @@ pub struct DerivedKey<'a> {
     pub source: KeySource<'a>,
 }
 
-/// A request's keys by the sources its binding names
+/// A request's keys by the sources its binding reads
 /// ([`KeySources::derive_keys`]). The default holds none.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -289,11 +291,12 @@ impl<'a, F: Fn(&str) -> Option<&'a [u8]>> SourceRead<'a> for F {
 }
 
 impl KeySources {
-    /// The sources of `binding`: its `routing_key` block, or the headers of
-    /// its sessions rule where the rule names them. `None` where the
-    /// binding names neither: its requests carry no key.
+    /// The sources of `binding`'s requests: the spec's one block
+    /// (`view.routing_key`), or the headers of the binding's sessions rule
+    /// where the spec writes no block and the rule names them. `None` where
+    /// neither stands: the binding's requests carry no key.
     pub(crate) fn of_binding(binding: &BindingSpec, view: &ViewSpec) -> Option<Self> {
-        let sources = match (&binding.routing_key, &binding.sessions) {
+        let sources = match (&view.routing_key, &binding.sessions) {
             (Some(block), _) => Self::of_block(block, view),
             (None, Some(rule)) if !rule.sticky_header.is_empty() => Self::of_rule(rule),
             _ => return None,

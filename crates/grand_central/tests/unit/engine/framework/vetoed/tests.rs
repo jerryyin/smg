@@ -491,10 +491,9 @@ fn ring_under(assignment: Assignment, cap: Option<u16>, ttl_s: Option<u32>) -> E
         rule.ttl_s = ttl_s;
     }
     spec.view.headers = manual.view.headers.clone();
+    // The rule names the key's header, so the view leaves out the ring's block.
+    spec.view.routing_key = None;
     let binding = spec.bindings.first_mut().expect("the preset's binding");
-    // The rule names the key's header, so the ring's own sources go: a
-    // binding names them once.
-    binding.routing_key = None;
     binding.sessions = Some(rule);
     spec.validate().expect("the document builds")
 }

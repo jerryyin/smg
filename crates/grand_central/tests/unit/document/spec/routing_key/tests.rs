@@ -1,11 +1,11 @@
 use super::*;
 use crate::document::spec::PolicySpec;
 
-/// The sources of the one binding of a document with this `routing_key`
-/// block, under a view that lists `x-smg-routing-key` alone.
+/// The sources this `view.routing_key` block names. The view lists
+/// `x-smg-routing-key` alone in its headers.
 fn sources(block: &str) -> KeySources {
     let document: PolicySpec = serde_json::from_str(&format!(
-        r#"{{"apiVersion":"smg.policy/v1","view":{{"headers":["x-smg-routing-key"]}},"profiles":{{"p":{{"pick":"best"}}}},"bindings":[{{"profile":"p","routing_key":{block}}}]}}"#
+        r#"{{"apiVersion":"smg.policy/v1","view":{{"headers":["x-smg-routing-key"],"routing_key":{block}}},"profiles":{{"p":{{"pick":"best"}}}},"bindings":[{{"profile":"p"}}]}}"#
     ))
     .expect("a well-formed document");
     document.validate().expect("the document validates");
@@ -49,7 +49,7 @@ fn the_first_source_that_holds_a_value_is_the_key() {
         (derived.key, derived.source),
         (Identity::plain("rid-9"), KeySource::Rid)
     );
-    // Neither: the next header, which the view does not list.
+    // Neither: the next header, which `view.headers` does not list.
     let derived = sources.derive(request(&all[..2]), None).expect("a key");
     assert_eq!(derived.source, KeySource::Header("x-forwarded-for"));
     assert_eq!(derived.key, Identity::hashed(fingerprint(b"10.0.0.1")));
@@ -292,7 +292,7 @@ fn the_keys_of_a_request_state_where_its_key_stands_on_the_lent_ring() {
     assert_eq!((keys.client_key, keys.ring_position), (client, None));
 }
 
-/// A key from a header the view does not list leaves as its fingerprint
+/// A key from a header outside `view.headers` leaves as its fingerprint
 /// alone. `cookie` is on no allow-list, so its text reaches no view; and
 /// with no plain form, a plugin's frame, a record and a log line carry
 /// the fingerprint. A header the document lets a stage read, and the
@@ -475,12 +475,11 @@ mod issued {
     use super::*;
     use crate::stages::StageRegistry;
 
-    /// The sources of the one binding of a document with `rules` beside its
-    /// profile, under a view that lists `x-smg-routing-key` alone. The
-    /// document validates in the build of a host that issues session ids.
-    fn issuing(rules: &str) -> KeySources {
+    /// The sources of a sessions rule under a view that lists
+    /// `x-smg-routing-key` alone and may state a key block.
+    fn issuing(sessions: &str, key: &str) -> KeySources {
         let document: PolicySpec = serde_json::from_str(&format!(
-            r#"{{"apiVersion":"smg.policy/v1","view":{{"headers":["x-smg-routing-key"]}},"profiles":{{"p":{{"pick":"best"}}}},"bindings":[{{"profile":"p",{rules}}}]}}"#
+            r#"{{"apiVersion":"smg.policy/v1","view":{{"headers":["x-smg-routing-key"]{key}}},"profiles":{{"p":{{"pick":"best"}}}},"bindings":[{{"profile":"p","sessions":{sessions}}}]}}"#
         ))
         .expect("a well-formed document");
         let catalog = StageRegistry::builtin().issuing_session_ids();
@@ -506,8 +505,10 @@ mod issued {
     /// The reserved part alone is asked of nobody.
     #[test]
     fn a_rule_that_issues_an_id_reads_it_behind_its_own_headers() {
-        let sources =
-            issuing(r#""sessions":{"sticky_header":"x-smg-routing-key","issue_session_id":true}"#);
+        let sources = issuing(
+            r#"{"sticky_header":"x-smg-routing-key","issue_session_id":true}"#,
+            "",
+        );
         assert_eq!(sources.issues(), Some("x-smg-routing-key"));
         assert_eq!(sources.headers().collect::<Vec<_>>(), ["x-smg-routing-key"]);
         let whole = format!("{ISSUED_SESSION}:x-smg-routing-key");
@@ -554,14 +555,15 @@ mod issued {
     /// Under a block of sources the id stands behind every one of them, the
     /// request's own id too. It is a key as the header it comes back under
     /// hands one: the first header of a session's key that takes an id's
-    /// bytes. Here that header is outside the view, so the issued key leaves
-    /// as its fingerprint alone, and the request that brings the id back
+    /// bytes. Here that header is outside `view.headers`, so the issued key
+    /// leaves as its fingerprint alone, and the request that brings the id back
     /// under that header keys the same. An issued id stands ahead of a
     /// client's value, as a key the request brought does.
     #[test]
     fn an_issued_id_keys_as_the_header_it_comes_back_under() {
         let sources = issuing(
-            r#""routing_key":{"sources":[{"header":"x-forwarded-for","client":true},{"header":"x-short","max_bytes":16},{"header":"x-conversation"},{"rid":true}]},"sessions":{"issue_session_id":true}"#,
+            r#"{"issue_session_id":true}"#,
+            r#","routing_key":{"sources":[{"header":"x-forwarded-for","client":true},{"header":"x-short","max_bytes":16},{"header":"x-conversation"},{"rid":true}]}"#,
         );
         assert_eq!(sources.issues(), Some("x-conversation"));
         let named: Vec<_> = sources.headers().collect();
@@ -594,9 +596,10 @@ mod issued {
     #[test]
     fn a_rule_that_issues_none_leaves_the_sources_as_they_are() {
         let rule = |issues: &str| {
-            issuing(&format!(
-                r#""sessions":{{"sticky_header":"x-smg-routing-key"{issues}}}"#
-            ))
+            issuing(
+                &format!(r#"{{"sticky_header":"x-smg-routing-key"{issues}}}"#),
+                "",
+            )
         };
         let (silent, unset) = (rule(""), rule(r#","issue_session_id":false"#));
         assert_eq!(silent, unset);

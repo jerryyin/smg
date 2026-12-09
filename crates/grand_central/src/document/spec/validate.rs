@@ -230,7 +230,11 @@ fn check_view(view: &ViewSpec, denied: &[&str]) -> Result<(), SpecError> {
     check_list(&view.zones, "view.zones", MAX_ZONES)?;
     // The list's key in a document: a document that wrote the key's first
     // name, `engines`, is refused by the key that took its place.
-    check_list(&view.engines, "view.runtimes", MAX_ENGINES)
+    check_list(&view.engines, "view.runtimes", MAX_ENGINES)?;
+    match &view.routing_key {
+        Some(block) => check_routing_key(block, denied, &at.sub("routing_key")),
+        None => Ok(()),
+    }
 }
 
 /// A list the view declares: at most `max` entries, none empty, each once.
@@ -595,10 +599,6 @@ struct BindingContext<'a> {
     /// Whether a binding of the document matches by a fact of the request
     /// ([`matches_requests`]).
     matches_requests: bool,
-    /// Whether the host keys a request by the request's own binding
-    /// ([`StageRegistry::keying_by_binding`]). One that does not say so
-    /// may key it by its model alone.
-    keys_by_binding: bool,
     /// Whether the host hands the engine the profile a request names
     /// (`StageRegistry::naming_profiles`).
     names_profiles: bool,
@@ -923,10 +923,6 @@ fn matches_estimate(binding: &BindingSpec, stated: Stated) -> bool {
 /// request, as a refusal prints it behind the path of what the document
 /// states: [`note_beside_request_match`] for a binding, and the profiles'
 /// walk for a profile.
-const ROUTING_KEY_BESIDE_A_REQUEST_MATCH: &str =
-    "a routing key in a document that matches by a fact of the request";
-const TARGET_BESIDE_A_REQUEST_MATCH: &str =
-    "a target source in a document that matches by a fact of the request";
 const SHADOW_BESIDE_A_REQUEST_MATCH: &str =
     "a shadow in a document that matches by a fact of the request";
 const SHADOW_HOLDERS_BESIDE_A_REQUEST_MATCH: &str =
@@ -943,11 +939,10 @@ const SECOND_HOLDERS_BESIDE_A_REQUEST_MATCH: &str =
 /// behind the field's path ([`note_beside_request_match`]), with the words
 /// of an overload block that differs ([`check_pairs_alike`]). Each names
 /// the plan the binding states. A canary has none: a binding of either
-/// plan takes one, under a host that takes a pair's canary. A routing key
-/// has none: a binding of either plan takes one under a host that keys a
-/// request by the request's own binding. A shadow has none: a binding of
-/// either plan names one by side, and a side's shadow has the two words
-/// of what its profile may not read. A profile a request names has none:
+/// plan takes one, under a host that takes a pair's canary. A shadow has
+/// none: a binding of either plan names one by side, and a side's shadow
+/// has the two words of what its profile may not read. The spec's routing
+/// key has none: every binding reads it. A profile a request names has none:
 /// a binding of either plan takes a name. A side that reads a hash ring
 /// by another rule than a side ahead of it has a word under each plan,
 /// said where the host's requests state the places of the profile that
@@ -996,7 +991,7 @@ impl UnderAPlan {
 const PLAN_BY_REQUEST: &str = "a plan chosen by a fact of the request";
 
 /// What this build lacks where the bindings one request can be taken by
-/// name different sources for its key, under a host that may key a
+/// read different sources through their rules, under a host that may key a
 /// request by its model alone ([`check_keys_alike`]), as a refusal prints
 /// it behind the path of the later binding's rule.
 const SESSIONS_KEY_BY_REQUEST: &str = "a sessions key chosen by a fact of the request";
@@ -1029,24 +1024,22 @@ const SESSIONS_KEY_BY_REQUEST: &str = "a sessions key chosen by a fact of the re
 /// holds the bindings one request can be taken by to one key
 /// ([`check_keys_alike`]).
 ///
-/// A routing key is taken on a binding of one profile under a host that
-/// says the word (`keys_by_binding` of the context): the key's sources
-/// are read off the binding that takes the request. Under a host that
-/// does not say it the key stays refused, by its own path: the check of
-/// one key reads the bindings' rules, and counts on that refusal.
+/// The spec's routing key (`view.routing_key`) is taken beside a match
+/// under every host: its sources are the same for every binding, so a
+/// host that keys a request by its model alone reads the block that the
+/// request's own binding reads. Two bindings differ in their sources by
+/// their rules alone, and that check holds them.
 ///
-/// A target source in a key that is taken is taken with it. The number a
-/// request names its worker by is read off the key of the binding that
-/// takes the request, and off no other binding: under a model whose first
-/// binding asks a fact, the engine finds that binding by the request
-/// ahead of its count. Where the key is refused, the source is noted
-/// behind it, by its own path. In a document a binding of which matches
-/// by a request's estimated uncached tokens ([`matches_estimate`]) that
-/// binding is the one the request's whole prompt finds: the number is
-/// read ahead of the call's one estimate, and a request that carries it
-/// takes none. A source that the estimate could choose where the whole
-/// prompt finds another binding stays refused, by its own path and in
-/// words of its own ([`check_estimated_targets`]).
+/// The block's target source is taken with it. The number a request
+/// names its worker by is read off the key of the binding that takes the
+/// request: under a model whose first binding asks a fact, the engine
+/// finds that binding by the request ahead of its count. In a document a
+/// binding of which matches by a request's estimated uncached tokens
+/// ([`matches_estimate`]) that binding is the one the request's whole
+/// prompt finds: the number is read ahead of the call's one estimate, and
+/// a request that carries it takes none. A source that the estimate
+/// could choose where the whole prompt finds no binding stays refused, by
+/// its own path and in words of its own ([`check_estimated_targets`]).
 ///
 /// The shadow of a binding of one profile is taken: the engine asks it of
 /// a request behind the decision that finds the request's binding. One
@@ -1089,14 +1082,13 @@ const SESSIONS_KEY_BY_REQUEST: &str = "a sessions key chosen by a fact of the re
 /// that names another profile, and those bindings may name a decode
 /// profile each there too ([`check_pairs_alike`]).
 ///
-/// A routing key is taken on a binding of either plan too, under a host
-/// that keys by the request's binding. Each of a pair's calls reads the
-/// key off the sources of the binding its own request takes: the first
-/// decision, and a decode decided after its prefill. An encode request's
-/// calls read it so too: its pass decides its pair by the pair's own
-/// decision, under the key of the request's own binding. The key places
-/// the pair's sides alone: an item's encoder is picked by the item's own
-/// key.
+/// The spec's routing key reaches a binding of either plan too. Each of
+/// a pair's calls reads the key off the sources of the binding its own
+/// request takes: the first decision, and a decode decided after its
+/// prefill. An encode request's calls read it so too: its pass decides
+/// its pair by the pair's own decision, under the key of the request's
+/// own binding. The key places the pair's sides alone: an item's encoder
+/// is picked by the item's own key.
 ///
 /// A shadow is taken on a binding of either plan, by side. Beside each of
 /// a pair's decisions a side asks the shadow of the binding that decision
@@ -1133,11 +1125,6 @@ fn note_beside_request_match(
     // The words of a plan of several sides: none for a binding of one
     // profile.
     let under = UnderAPlan::of(plan);
-    // Under a host that does not key by the request's binding the key is
-    // noted in the words of every plan. Under one that does, a binding of
-    // any plan takes it.
-    let unkeyed = b.routing_key.is_some() && !cx.keys_by_binding;
-    let routing_key = unkeyed.then_some(ROUTING_KEY_BESIDE_A_REQUEST_MATCH);
     // Whether the profile of a name reads who holds a prompt.
     let holds = |name: &str| {
         let place = cx.profiles.get(name).copied();
@@ -1153,18 +1140,8 @@ fn note_beside_request_match(
         }
         (None, ShadowSpec::Sides(_)) => Some(SHADOW_BESIDE_A_REQUEST_MATCH),
     });
-    let beside = [("routing_key", routing_key), ("shadow", shadow)];
-    for (field, lacks) in beside {
-        if let Some(what) = lacks {
-            deferred.note(at.field(field), what);
-        }
-    }
-    // A key that is taken names its target too: the number is read off
-    // the key of the binding that takes the request. Where the key itself
-    // is refused, its own note stands ahead of the target's, as it did.
-    if let Some((target, _)) = target_of(b).filter(|_| unkeyed) {
-        let source = At::new(format!("{}.routing_key.sources[{target}]", at.0));
-        deferred.note(source.field("target"), TARGET_BESIDE_A_REQUEST_MATCH);
+    if let Some(what) = shadow {
+        deferred.note(at.field("shadow"), what);
     }
     let Some(under) = under else {
         return;
@@ -1522,25 +1499,23 @@ fn canary_decode_profile(b: &BindingSpec) -> Option<&String> {
     named.or_else(|| b.profiles.get("decode"))
 }
 
-/// Holds the bindings one request can be taken by to name one key, under
-/// a host that does not say it keys a request by the request's own
-/// binding ([`StageRegistry::keying_by_binding`]). Such a host may read
-/// the sources of a request's key by its model alone
-/// (`AppliedSpec::key_sources_for`). That read answers where the bindings
-/// a model's requests can take name the same sources, and it answers
-/// none where they differ: a rule among them would pin no request. So
-/// each two bindings that share a request ([`BesideAPair::share_a_request`])
-/// name the same sources here: the headers of their sessions rules in the
-/// rules' order, with the id a rule issues (`issue_session_id`), or none.
-/// A rule that issues an id names one source more, so two rules of one
-/// header where one alone issues an id name two keys.
+/// Requires the same key sources for bindings that can take the same
+/// request, under a host that leaves out
+/// [`StageRegistry::keying_by_binding`]. Such a host may ask by model
+/// (`AppliedSpec::key_sources_for`). If the bindings read different
+/// sources, that lookup answers none and a rule among them would pin no
+/// request. Bindings that share a request
+/// ([`BesideAPair::share_a_request`]) therefore read the same sources.
+/// Those come from `view.routing_key` or the headers of the sessions
+/// rules, in order. A rule that issues an id adds one source, even
+/// where the headers agree.
 ///
-/// Two bindings are asked only where one of them states a rule. A binding
-/// beside a match names no other source: its routing key is refused
-/// ([`note_beside_request_match`]). Two that differ are refused by the
-/// later binding's rule, with the place of the earlier one, as a pair's
-/// field that differs is ([`check_pairs_alike`]). The later binding may
-/// state no rule of its own: the path then names where one is owed.
+/// Two bindings are asked only where one of them states a rule. No
+/// binding names another source: the spec's block is every binding's, so
+/// two bindings differ by their rules alone. Two that differ are refused
+/// by the later binding's rule, with the place of the earlier one, as a
+/// pair's field that differs is ([`check_pairs_alike`]). The later binding
+/// may state no rule of its own: the path then names where one is owed.
 /// `specs` are the document's bindings, place for place with the built
 /// ones `beside` asks.
 fn check_keys_alike(
@@ -1599,11 +1574,11 @@ const NAME_BESIDE_AN_ESTIMATE: &str =
 /// Two bindings stand so where the earlier matches by the estimate and one
 /// request can be taken by both ([`BesideAPair::share_a_request`]): a
 /// request that the earlier takes at one end goes on to the later at the
-/// other. The two name the same sources of a key
-/// ([`KeySources::of_binding`]), and their profiles read a hash ring alike
-/// or not at all ([`RingRead::alike`]). Two that differ are refused by the
-/// later binding's field, with the place of the earlier one, as a pair's
-/// field that differs is ([`check_pairs_alike`]).
+/// other. The two read the same key sources ([`KeySources::of_binding`]).
+/// Only their sessions rules can give them different sources. Their
+/// profiles read a hash ring alike or not at all ([`RingRead::alike`]).
+/// A refusal names the later binding's field and the place of the
+/// earlier one, as for a pair ([`check_pairs_alike`]).
 ///
 /// Neither lets a request name its profile (`override: allowed`). The
 /// document held for a name is found by the binding that the whole prompt
@@ -1655,7 +1630,13 @@ fn check_estimated_alike(
         // place on a ring.
         if most != u32::MAX && beside.leaves_to_none(first) {
             let reads_ring = |name: &String| ring(name).is_some();
-            check_estimated_alone(first, earlier, own.is_some(), reads_ring)?;
+            // What the binding's requests read their key from: the spec's
+            // one block, or the binding's own rule where the spec has none.
+            let key = own.as_ref().map(|_| match document.view.routing_key {
+                Some(_) => "view.routing_key".to_owned(),
+                None => format!("bindings[{first}].sessions"),
+            });
+            check_estimated_alone(first, earlier, key, reads_ring)?;
         }
         // No binding behind `last` shares a request with this one.
         let last = beside.reach_of_a_request(first).min(specs.len() - 1);
@@ -1672,10 +1653,10 @@ fn check_estimated_alike(
                 let other = first;
                 Err(SpecError::NotAlikeInBuild { path, what, other })
             };
+            // The spec's block is both bindings': two that differ differ by
+            // their rules.
             if own != KeySources::of_binding(later, &document.view) {
-                let keyed = earlier.routing_key.is_some() || later.routing_key.is_some();
-                let field = if keyed { "routing_key" } else { "sessions" };
-                return differs(at.field(field), KEY_BY_ESTIMATE);
+                return differs(at.field("sessions"), KEY_BY_ESTIMATE);
             }
             let (Some((one, _)), Some((other, field))) = (own_profile(earlier), own_profile(later))
             else {
@@ -1700,24 +1681,21 @@ fn check_estimated_alike(
 /// ([`BesideAPair::leaves_to_none`]). A request whose whole prompt lies
 /// over that end takes no binding where its frame is made, so the frame
 /// states no key and no place on a ring. The estimate may still give the
-/// request to this binding. So such a binding names no source of a key
-/// (`keyed`), and its profile reads no hash ring (`reads_ring`). One that
-/// does is refused by its own field.
+/// request to this binding. So such a binding's requests read no source of
+/// a key, and its profile reads no hash ring (`reads_ring`). `key` is the
+/// path of the source they read, where they read one: the spec's block or
+/// the binding's own rule. A key is refused by that path, and a ring by
+/// the binding's own field.
 fn check_estimated_alone(
     first: usize,
     binding: &BindingSpec,
-    keyed: bool,
+    key: Option<String>,
     reads_ring: impl Fn(&String) -> bool,
 ) -> Result<(), SpecError> {
     let at = At::new(format!("bindings[{first}]"));
     let lost = |path, what| Err(SpecError::NotInBuild { path, what });
-    if keyed {
-        let field = if binding.routing_key.is_some() {
-            "routing_key"
-        } else {
-            "sessions"
-        };
-        return lost(at.field(field), KEY_BY_ESTIMATE);
+    if let Some(path) = key {
+        return lost(path, KEY_BY_ESTIMATE);
     }
     match own_profile(binding) {
         Some((name, field)) if reads_ring(name) => lost(at.field(field), RING_BY_ESTIMATE),
@@ -1726,96 +1704,54 @@ fn check_estimated_alone(
 }
 
 /// What this build lacks where a request's estimated uncached tokens can
-/// choose a binding whose target source the request's whole prompt does
-/// not find ([`check_estimated_targets`]): as a refusal prints it behind
-/// the source's own path.
+/// choose a binding while the request's whole prompt finds none, in a spec
+/// that names a target source ([`check_estimated_targets`]): as a refusal
+/// prints it behind the source's own path.
 const TARGET_BY_ESTIMATE: &str = "a target source chosen by a request's estimated uncached tokens";
 
-/// The target source of a binding's routing key: its place among the key's
-/// sources, and its header. `None` for a binding that names none.
-fn target_of(binding: &BindingSpec) -> Option<(usize, &str)> {
-    let sources = &binding.routing_key.as_ref()?.sources;
-    let (at, source) = sources
-        .iter()
-        .enumerate()
-        .find(|(_, source)| source.target)?;
-    Some((at, source.header.as_deref().unwrap_or_default()))
+/// The target source of the spec's routing key: its place among the key's
+/// sources. `None` for a spec that names none.
+fn target_of(view: &ViewSpec) -> Option<usize> {
+    let sources = &view.routing_key.as_ref()?.sources;
+    sources.iter().position(|source| source.target)
 }
 
-/// Holds a target source to the binding that a request's whole prompt
-/// finds, in a document a binding of which matches by a request's
+/// Holds the spec's target source to a binding that a request's whole
+/// prompt finds, in a document a binding of which matches by a request's
 /// estimated uncached tokens. The number a request names its worker by is
 /// read ahead of the call's one estimate, off the key of the binding that
-/// the request's whole prompt finds. A request that carries it takes no
-/// estimate, and that binding decides it. A request that carries none
-/// under that key is decided by its estimate, which may give it to another
-/// binding. Were that binding to name a target source of its own, the
-/// request could carry a number that nobody reads.
+/// the request's whole prompt finds: the spec's one block, whichever
+/// binding that is. A request that carries it takes no estimate, and that
+/// binding decides it.
 ///
-/// So a binding that the estimate can give a request names no target
-/// source but the one of the binding that the request's whole prompt
-/// finds. Two bindings stand so where the earlier matches by the estimate
-/// and one request can be taken by both
-/// ([`BesideAPair::share_a_request`]). Where the earlier states an upper
-/// end, the estimate gives it a request whose whole prompt goes on to the
-/// later: the earlier names the later's source, or none. Where it states a
-/// lower end, the whole prompt finds it and the estimate goes on to the
-/// later: the later names the earlier's source, or none. And where the
-/// earlier states an upper end and no binding takes what it leaves
-/// ([`BesideAPair::leaves_to_none`]), a whole prompt may find no binding
-/// at all: the earlier names none.
+/// Where a binding states an upper end of the estimate and no binding
+/// takes what it leaves ([`BesideAPair::leaves_to_none`]), a whole prompt
+/// may find no binding at all. The estimate would still give that binding
+/// the request, with a number that nobody read. So a spec that names a
+/// target source holds no such binding.
 ///
-/// A source that stands otherwise is refused by its own path, under every
-/// host that states the estimate. `asked` holds what each binding asks of
-/// a request, place for place with the document's bindings and with the
-/// built ones `beside` asks.
+/// The source is refused by its own path, under every host that states
+/// the estimate. `asked` holds what each binding asks of a request, place
+/// for place with the document's bindings and with the built ones `beside`
+/// asks.
 fn check_estimated_targets(
     document: &PolicySpec,
     beside: &BesideAPair<'_>,
     asked: &[RequestMatch],
 ) -> Result<(), SpecError> {
-    let specs = &document.bindings;
-    let targets: Vec<_> = specs.iter().map(target_of).collect();
-    if targets.iter().all(Option::is_none) {
+    let Some(source) = target_of(&document.view) else {
         return Ok(());
-    }
-    let named = |at: usize| targets.get(at).copied().flatten();
-    // Whether the binding at `given` names a target source that the one at
-    // `found` does not name too.
-    let unfound = |given: usize, found: Option<usize>| {
-        let header = |at: usize| named(at).map(|(_, header)| header);
-        let own = header(given);
-        own.is_some() && own != found.and_then(header)
     };
-    // The refusal of the target source of the binding at `at`.
-    let refused = |at: usize| {
-        let source = named(at).map_or(0, |(source, _)| source);
-        SpecError::NotInBuild {
-            path: format!("bindings[{at}].routing_key.sources[{source}].target"),
+    let upper = |at: usize| {
+        let asks = asked.get(at).and_then(|asks| asks.uncached);
+        asks.is_some_and(|(_, most)| most != u32::MAX)
+    };
+    let mut places = 0..document.bindings.len();
+    if places.any(|at| upper(at) && beside.leaves_to_none(at)) {
+        return Err(SpecError::NotInBuild {
+            path: format!("view.routing_key.sources[{source}].target"),
             what: TARGET_BY_ESTIMATE,
-        }
-    };
-    for first in 0..specs.len() {
-        let Some((least, most)) = asked.get(first).and_then(|asks| asks.uncached) else {
-            continue;
-        };
-        let (lower, upper) = (least > 0, most != u32::MAX);
-        if upper && beside.leaves_to_none(first) && unfound(first, None) {
-            return Err(refused(first));
-        }
-        // No binding behind `last` shares a request with this one.
-        let last = beside.reach_of_a_request(first).min(specs.len() - 1);
-        for second in first + 1..=last {
-            // The binding that the estimate gives a request, then the one
-            // that the request's whole prompt finds: at each end stated.
-            let ends = [(upper, first, second), (lower, second, first)];
-            let lost = ends
-                .into_iter()
-                .find(|&(arises, given, found)| arises && unfound(given, Some(found)));
-            if let Some((_, given, _)) = lost.filter(|_| beside.share_a_request(first, second)) {
-                return Err(refused(given));
-            }
-        }
+        });
     }
     Ok(())
 }
@@ -1856,7 +1792,7 @@ fn check_sessions(
     at: &At,
 ) -> Result<(), SpecError> {
     if by_routing_key {
-        // A binding names its key's sources once: under `routing_key` the
+        // A spec names its key's sources once: under `view.routing_key` the
         // rule's own spelling is refused by name.
         for (name, written) in [
             ("sticky_header", !sessions.sticky_header.is_empty()),
@@ -1866,7 +1802,7 @@ fn check_sessions(
                 return Err(SpecError::BadSessions {
                     index: cx.index,
                     name,
-                    reason: "left out while the binding names routing_key",
+                    reason: "left out while the spec names view.routing_key",
                 });
             }
         }
@@ -1874,7 +1810,7 @@ fn check_sessions(
         return Err(SpecError::BadSessions {
             index: cx.index,
             name: "sticky_header",
-            reason: "named while the binding names no routing_key",
+            reason: "named while the spec names no view.routing_key",
         });
     } else {
         check_session_headers(sessions, cx, at)?;
@@ -1924,16 +1860,13 @@ fn check_session_headers(
     Ok(())
 }
 
-/// A binding's routing key sources: one to eight entries, with up to four
-/// client entries and one target entry beside them, never those with none
-/// of the eight, each a header outside the credential names or the
-/// request's own id, each named once as a session's source, once as a
-/// client's and once as the target's, with a byte cap inside the schema's.
-fn check_routing_key(
-    block: &RoutingKeySpec,
-    cx: &BindingContext<'_>,
-    at: &At,
-) -> Result<(), SpecError> {
+/// The spec's routing key sources (`view.routing_key`): one to eight
+/// entries, with up to four client entries and one target entry beside
+/// them, never those with none of the eight, each a header outside the
+/// credential names or the request's own id, each named once as a
+/// session's source, once as a client's and once as the target's, with a
+/// byte cap inside the schema's. `denied` holds the host's own names.
+fn check_routing_key(block: &RoutingKeySpec, denied: &[&str], at: &At) -> Result<(), SpecError> {
     let targets = block.sources.iter().filter(|source| source.target).count();
     let clients = block
         .sources
@@ -1967,7 +1900,7 @@ fn check_routing_key(
         let at = At::new(format!("{}.sources[{i}]", at.0));
         let name = match (&source.header, source.rid) {
             (Some(name), false) => {
-                check_header_outside(name, at.field("header"), &DENIED_KEY_HEADERS, cx.denied)?;
+                check_header_outside(name, at.field("header"), &DENIED_KEY_HEADERS, denied)?;
                 name.as_str()
             }
             (None, true) => "rid",
@@ -2273,14 +2206,11 @@ fn check_binding_rules(
     if let Some(overload) = &b.overload {
         check_overload(overload, &at.sub("overload"))?;
     }
-    if let Some(block) = &b.routing_key {
-        check_routing_key(block, cx, &at.sub("routing_key"))?;
-    }
     if let Some(sessions) = &b.sessions {
         let at = at.sub("sessions");
-        check_sessions(sessions, b.routing_key.is_some(), cx, &at)?;
+        check_sessions(sessions, cx.view.routing_key.is_some(), cx, &at)?;
         if sessions.issue_session_id {
-            check_issued_id(b, sessions, cx, &at, deferred)?;
+            check_issued_id(sessions, cx, &at, deferred)?;
         }
     }
     let shadow = match &b.shadow {
@@ -2319,7 +2249,7 @@ fn check_binding_rules(
 /// refuses the word in the words it always did, whatever else the rule
 /// says: it would take a word that does nothing there.
 ///
-/// The id comes back in a request header. So a source of the binding's key
+/// The id comes back in a request header. So a source of the spec's key
 /// is a header that takes an id's bytes, as a rule's own headers do. The
 /// target's header takes none where it is a session's source too: a request
 /// names a worker by the number under it, and an id is no number.
@@ -2328,7 +2258,6 @@ fn check_binding_rules(
 /// that never expires sweeps none of them, so its table would fill and
 /// then pin no new session: such a rule takes no issued id.
 fn check_issued_id(
-    b: &BindingSpec,
     sessions: &SessionsSpec,
     cx: &BindingContext<'_>,
     at: &At,
@@ -2345,7 +2274,7 @@ fn check_issued_id(
             reason: "left out while ttl_s is 4294967295: an issued id's pin would never leave",
         });
     }
-    let Some(block) = b.routing_key.as_ref() else {
+    let Some(block) = cx.view.routing_key.as_ref() else {
         return Ok(());
     };
     let target = block.sources.iter().find(|source| source.target);
@@ -2908,7 +2837,6 @@ impl PolicySpec {
                 by_assignment: &by_assignment,
                 stated,
                 matches_requests,
-                keys_by_binding: catalog.keys_by_binding(),
                 names_profiles: catalog.names_profiles(),
                 issues_session_ids: catalog.issues_session_ids(),
                 holds_labels: catalog.holds_labels(),
@@ -2999,9 +2927,8 @@ impl PolicySpec {
                 let second = || second_ring_of(self, &positions, &beside, &rings);
                 rings_apart = by_request && second().is_some();
             }
-            // A target source that the estimate could choose where the
-            // whole prompt finds another binding is refused first: its
-            // path answers ahead of the rules below.
+            // Refuse the spec's target source first if the estimate can
+            // find a binding where the whole prompt finds none.
             check_estimated_targets(self, &beside, &asked)?;
             // The profiles that read a ring are asked first, ahead of the
             // rules below: a second such profile was refused where the
@@ -3018,8 +2945,8 @@ impl PolicySpec {
                 check_holders_alike(&self.bindings, &beside, &holders)?;
             }
             check_pairs_alike(&self.bindings, &beside)?;
-            // A host that keys a request by the request's own binding reads
-            // each binding's own sources, so its bindings may name two keys.
+            // A host that keys by the request's binding can read different
+            // sources when the bindings' sessions rules differ.
             if !catalog.keys_by_binding() {
                 check_keys_alike(&self.view, &self.bindings, &beside)?;
             }
