@@ -375,6 +375,48 @@ const fn crossed_for(level: usize) -> u32 {
 /// asked, and no request was judged over the next one yet.
 const UNLISTED: u32 = 1 << 31;
 
+/// The bit of a member's word that says its worker stands over the mark
+/// of the load limit at `rule`, among its load limits' rules, for the
+/// bands of `level` ([`Since::over`]): from the moment the worker's load
+/// reaches the level's mark until it is back under the level's reopen
+/// mark ([`LoadLimitRule::marks`]).
+const fn over_bit(rule: usize, level: usize) -> u32 {
+    1 << (rule * BandEntries::LEVELS + level)
+}
+
+/// [`over_bit`] of every load limit for the bands of the highest level:
+/// shifted by a level, the bits of that level.
+const OVER: u32 = {
+    let (mut bits, mut rule) = (0, 0);
+    while rule < put_out::RULES {
+        bits |= over_bit(rule, 0);
+        rule += 1;
+    }
+    bits
+};
+
+/// The bit of a member's word that says the load limit at `rule` does not
+/// count its worker ([`Since::over`]): the worker is not ready, or its
+/// report is missing, stale or lacks a value that the load limit names
+/// ([`LoadLimitRule::part`]). Such a worker has room for no band.
+const fn uncounted_bit(rule: usize) -> u32 {
+    1 << (put_out::RULES * BandEntries::LEVELS + rule)
+}
+
+/// [`uncounted_bit`] of every load limit.
+const UNCOUNTED: u32 = ((1 << put_out::RULES) - 1) << (put_out::RULES * BandEntries::LEVELS);
+
+// A member's word holds a bit for each load limit and level, and one more
+// for each load limit.
+const _: () = assert!(put_out::RULES * (BandEntries::LEVELS + 1) <= 32);
+
+/// Whether a worker whose word is `word` has room for the bands of
+/// `level`: every load limit of its pool counts it, and none reads it
+/// over that level's mark.
+const fn has_room(word: u32, level: usize) -> bool {
+    word & (UNCOUNTED | OVER << level) == 0
+}
+
 /// How many load limits the engines of this process made so far: the next
 /// one's number ([`LoadLimits::number`]).
 static MADE: AtomicU64 = AtomicU64::new(0);
@@ -661,6 +703,48 @@ impl LoadLimitRule {
     fn asked(&self, part: Part) -> f64 {
         self.terms.sent_requests + f64::from(part.tokens) * self.terms.sent_tokens
     }
+
+    /// The two marks of the load limit for the bands of `level`, on a
+    /// worker that can hold `cap` under it ([`Self::part`]): the load at
+    /// which the worker is overloaded for those bands, and the load at or
+    /// under which it has room for them again. The first is the band's
+    /// part of `cap` ([`BandEntries::ceiling_of`]), and the second is that
+    /// mark's reopen share ([`Self::reopen`]). Every reader of a worker's
+    /// marks takes them here: the worker's restate, and a send to it.
+    fn marks(&self, entries: &BandEntries, level: usize, cap: f64) -> (f64, f64) {
+        let over = entries.ceiling_of(level, cap);
+        (over, self.reopen * over)
+    }
+}
+
+/// What the load limits keep of one pool's workers, each judged by
+/// itself: a pool is a role of the model's plan.
+#[derive(Debug, Default)]
+struct PoolRoom {
+    /// The counted workers that have room for the bands of each level
+    /// ([`has_room`]). Each write of a member's word moves the count
+    /// ([`LoadLimits::moved`]): the worker's restate, and a send that
+    /// brings it over a mark.
+    free: [AtomicU32; BandEntries::LEVELS],
+    /// The requests on their way to the pool's workers: each from the
+    /// moment it passes, at its arrival or at its ticket's turn, until
+    /// its send is counted on a worker or it is given up
+    /// ([`LoadLimits::book`]). A request passes while they are fewer than
+    /// the workers that have room for its band.
+    turns_out: AtomicU32,
+}
+
+/// What one load limit held of a worker at the worker's last restate, as
+/// a send to that worker reads it: two `f64`s' bits.
+#[derive(Debug)]
+struct Stated {
+    /// The worker's load under the load limit, with no send counted
+    /// since ([`LoadLimitRule::part`]).
+    load: AtomicU64,
+    /// What the worker can hold under the load limit: the mark of the
+    /// highest level. Infinite while the load limit does not count the
+    /// worker: no send brings such a worker over a mark.
+    cap: AtomicU64,
 }
 
 /// What a load limit sums over its pool. The restates write the sums and
@@ -937,6 +1021,8 @@ pub(crate) struct LoadLimits {
     /// The bands the admission holds, both inclusive.
     bands: (i32, i32),
     rules: Arc<[LoadLimitRule]>,
+    /// What the load limits keep of each pool's workers ([`PoolRoom`]).
+    pools: [PoolRoom; POOLS],
     sums: Box<[LoadLimitSums]>,
     /// The sends counted to each pool's workers since each one's last
     /// restate. The encoders' stay zero: no send is counted to one.
@@ -1017,6 +1103,7 @@ impl LoadLimits {
             latch: AtomicU32::new(every | banded),
             bands,
             rules: Arc::clone(rules),
+            pools: Default::default(),
             sums: sums.collect(),
             since: Default::default(),
             booked: Default::default(),
@@ -1260,9 +1347,35 @@ impl LoadLimits {
         }
     }
 
+    /// Moves the counts of the workers of `pool` that have room by one
+    /// write of a member's word, from `was` to `is`: one count a level
+    /// that the write turned ([`has_room`]). Each write of a word is one
+    /// atomic step that states both words, so the counts follow every
+    /// word, whichever thread wrote it.
+    fn moved(&self, pool: usize, was: u32, is: u32) {
+        let free = self.pools[pool].free.iter().enumerate();
+        for (level, free) in free.take(self.hold.entries.levels()) {
+            match (has_room(was, level), has_room(is, level)) {
+                (true, false) => free.fetch_sub(1, SeqCst),
+                (false, true) => free.fetch_add(1, SeqCst),
+                _ => continue,
+            };
+        }
+    }
+
     /// Each load limit's rule beside its sums, in the document's order.
     fn limits(&self) -> impl Iterator<Item = (&LoadLimitRule, &LoadLimitSums)> {
         self.rules.iter().zip(&self.sums)
+    }
+
+    /// What each load limit states of a member ahead of its first restate
+    /// ([`Stated`]): no load, under a capacity that no send reaches.
+    fn unstated(&self) -> Box<[Stated]> {
+        let unstated = || Stated {
+            load: AtomicU64::new(0.0_f64.to_bits()),
+            cap: AtomicU64::new(f64::INFINITY.to_bits()),
+        };
+        self.rules.iter().map(|_| unstated()).collect()
     }
 
     /// What a member holds of each load limit ahead of its first restate:
@@ -1343,6 +1456,15 @@ struct Since {
     /// The tokens left to prefill of those sends, under load limits that read
     /// them ([`LoadLimits::sized`]): the member's part of [`LeftSums::since`].
     left: AtomicI64,
+    /// The member's word: the marks its worker stands over, a bit for each
+    /// load limit and level ([`over_bit`]), and the load limits that do
+    /// not count it ([`uncounted_bit`]). The worker's restate writes the
+    /// word whole, and a send that brings the worker over a mark sets that
+    /// mark's bit.
+    over: AtomicU32,
+    /// What each load limit held of the worker at its last restate
+    /// ([`Stated`]), one place a rule of the load limits.
+    stated: Box<[Stated]>,
 }
 
 impl Since {
@@ -1516,6 +1638,8 @@ impl Held {
                 pool,
                 sums: Sums::default(),
                 left: AtomicI64::new(0),
+                over: AtomicU32::new(UNCOUNTED),
+                stated: load_limits.unstated(),
             };
             self.of.push(Member {
                 load_limits: Arc::clone(load_limits),
