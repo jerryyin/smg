@@ -338,17 +338,19 @@ Under `before_first_byte` a request is put out while it has sent no data frame o
 The engine puts a request back where it is put out before its first data frame.
 Its host's wait ends with a ticket, the first of the request's own queue.
 A program that links the library takes that ticket, and places the request again at its turn.
-An SMG gateway takes no such ticket yet: [What the client sees](#what-the-client-sees) has its answer.
+An SMG gateway alone does the same: [What the client sees](#what-the-client-sees) has its answers.
+Under a controller no request is put back.
 
 Only a request whose host waits for that word can be put out.
-An SMG gateway waits for it, alone and under a controller, until the first data frame of a request's answer: [What the client sees](#what-the-client-sees) has its answer.
-So it reads a queue's `always` as `before_first_byte`.
+An SMG gateway waits for it, alone and under a controller.
+Alone it waits until a stream's first chunk, and to the stream's end where the queue says `always`.
+Under a controller it waits until the answer's head, so it reads a queue's `always` as `before_first_byte` there.
 No test of the gateway runs it under a controller yet: [What works where](what-works-where.md) lists where each feature runs.
 
 Some requests are never put out there.
 One is a request past its first placement: a tool loop behind its first model call, or a request that the gateway places again on another worker.
 The others are a realtime call, socket or set-up, a `/v1/responses` request with `background: true`, and a streamed one that runs tools.
-A stream whose first event does not wait for its worker, such as a `/v1/messages` stream, is not put out behind that event.
+A stream whose first event does not wait for its worker, such as a `/v1/messages` stream, has sent text from that event on.
 A streamed prefill-decode request to HTTP workers is put out no more once both workers have answered.
 
 Under a controller such a request can still be chosen to be put out: the controller does not hear which requests its gateway waits for.
@@ -596,8 +598,9 @@ So as many held requests as the scheduler's cap allows are placed together, and 
 |---|---|
 | The hold is full, or the request's queue is at its `size`. | 429, code `policy_hold_full`, with `Retry-After`. |
 | The request waited past its queue's `timeout_ms`. | 429, code `policy_hold_timeout`, with `Retry-After`. |
-| A request of a queue with `can_preempt` put this placed request out, before the head of its answer. | 503, code `policy_preempted`, with `X-SMG-Preempted: true` and a `Retry-After` of 1 second. |
-| The same, behind the head of a stream and before its first data frame. | The stream ends with no event behind its 200 head. No header marks it: the head has left. |
+| A request of a queue with `can_preempt` put this placed request out while its client had received nothing: ahead of a whole answer, or ahead of a stream's first chunk. | No refusal. The gateway stops the request at its worker, and it waits again at the front of its queue. A stream's head waits for its first chunk. |
+| The same, behind a stream's first chunk, where the request's queue says `preemptible: always`. | The stream ends with the error event of its API, under the code `policy_preempted`. A stream that is no event stream is cut. |
+| The same, for a request that cannot be put back: the gateway is under a controller, or the engine could file the request no ticket. | 503, code `policy_preempted`, with `X-SMG-Preempted: true` and a `Retry-After` of 1 second. Under a controller no stream is put out behind its head. |
 | The gateway shuts down. | 503, code `server_shutting_down`, with `Retry-After`. |
 | Under a controller, over gRPC: the request gets no worker within `--queue-timeout-secs` of the request queue's permit. The wait for its turn between two asks does not count. | 503, code `selection_queue_timeout`, with a `Retry-After` of 2 seconds: see [A held request](what-breaks-when-a-part-fails.md#a-held-request). |
 

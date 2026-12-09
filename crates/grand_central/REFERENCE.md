@@ -321,9 +321,9 @@ Each refusal that prints "is not in this build" has an item here.
   A Rust program that links the crate runs it, through `InProcess::preemptible`: in its own process, and under a controller for a request that the controller's answer placed.
   The policy spec has [the two words](docs/policy-spec.md#admissions), `can_preempt` and `preemptible`.
 
-- A request that is put back, in an SMG gateway and under a controller: a queue's `preemptible`.
+- A request that is put back, under a controller: a queue's `preemptible`.
   A program that links the crate puts a request back in its own process: one put out ahead of its first byte waits again, first in its queue.
-  An SMG gateway takes no such ticket yet: it answers the request 503, and it reads a queue's `always` as `before_first_byte`.
+  An SMG gateway alone does the same, and under `always` it ends a stream that sent text with an error event.
   Under a controller a request that the controller's answer placed is put out ahead of its first byte alone, and ends.
 
 - A picker that places by the `sessions` rule on the encode side of an `epd` canary (`canary.profiles.encode`): the validator refuses it by its path.
