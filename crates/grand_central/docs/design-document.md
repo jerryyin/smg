@@ -10,7 +10,7 @@ Section 14 names the parts of it that are on main in part, each with what is mis
 [The target design of the policy spec](design-target-spec.md) is section 17 of the design, and [its table](design-target-spec.md#what-changes-against-main) lists each difference to main.
 It turns four things that this section states as main has them:
 
-- A binding's fields: `phase` and `labels` leave the match, one key names the profile, and the blocks `overload`, `routing_key` and `sessions` leave the binding.
+- A binding's fields: `phase` and `labels` leave the match, one key names the profile, and the blocks `overload` and `sessions` leave the binding.
 
 - The filters `not-overloaded` and `has-room`: one filter, `has-capacity`, takes their place.
 
