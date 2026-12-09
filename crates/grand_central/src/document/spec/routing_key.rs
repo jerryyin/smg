@@ -290,19 +290,30 @@ impl<'a, F: Fn(&str) -> Option<&'a [u8]>> SourceRead<'a> for F {
     }
 }
 
+impl BindingSpec {
+    /// Whether the binding's sessions rule issues a session id: the one
+    /// word of a binding that its sources under the view's block follow.
+    pub(in crate::document) fn issues_session_id(&self) -> bool {
+        self.sessions
+            .as_ref()
+            .is_some_and(|rule| rule.issue_session_id)
+    }
+}
+
 impl KeySources {
     /// The sources of `binding`'s requests: the spec's one block
     /// (`view.routing_key`), or the headers of the binding's sessions rule
     /// where the spec writes no block and the rule names them. `None` where
-    /// neither stands: the binding's requests carry no key.
+    /// neither stands: the binding's requests carry no key. A rule that
+    /// issues a session id reads the issued id's source behind them
+    /// ([`BindingSpec::issues_session_id`]).
     pub(crate) fn of_binding(binding: &BindingSpec, view: &ViewSpec) -> Option<Self> {
         let sources = match (&view.routing_key, &binding.sessions) {
             (Some(block), _) => Self::of_block(block, view),
             (None, Some(rule)) if !rule.sticky_header.is_empty() => Self::of_rule(rule),
             _ => return None,
         };
-        let rule = binding.sessions.as_ref();
-        let issues = rule.is_some_and(|rule| rule.issue_session_id);
+        let issues = binding.issues_session_id();
         Some(if issues { sources.issuing() } else { sources })
     }
 

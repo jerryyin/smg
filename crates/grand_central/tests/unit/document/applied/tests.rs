@@ -1254,6 +1254,47 @@ fn the_applied_document_answers_a_bindings_key_sources() {
     assert!(unwritten.reads_request_id());
 }
 
+/// Bindings share each form of the view's block. Without the block each
+/// binding reads the headers of its own rule.
+#[cfg(feature = "in-process")]
+#[test]
+fn bindings_share_each_form_of_the_views_key_sources() {
+    use std::ptr;
+
+    let catalog = StageRegistry::builtin().issuing_session_ids();
+    let applied =
+        |text| AppliedSpec::validate_in(&doc(text), &catalog, &[]).expect("the document validates");
+    let keyed = applied(
+        r#"{"apiVersion":"smg.policy/v1","profiles":{"p":{"pick":"best"}},
+            "view":{"routing_key":{"sources":[{"header":"x-session-id"}]}},
+            "bindings":[
+                {"match":{"model":"a"},"profile":"p"},
+                {"match":{"model":"b"},"profile":"p"},
+                {"match":{"model":"c"},"profile":"p","sessions":{"issue_session_id":true}},
+                {"match":{"model":"d"},"profile":"p","sessions":{"issue_session_id":true,"ttl_s":7200}}]}"#,
+    );
+    let sources = |at| keyed.key_sources_at(at).expect("the view's sources");
+    let plain = sources(0);
+    let issuing = sources(2);
+    assert!(ptr::eq(plain, sources(1)));
+    assert!(ptr::eq(issuing, sources(3)));
+    assert!(!ptr::eq(plain, issuing));
+    assert_eq!(plain.issues(), None);
+    assert_eq!(issuing.issues(), Some("x-session-id"));
+
+    let ruled = applied(
+        r#"{"apiVersion":"smg.policy/v1","profiles":{"p":{"pick":"best"}},
+            "view":{"headers":["x-a","x-b"]},"bindings":[
+                {"match":{"model":"a"},"profile":"p","sessions":{"sticky_header":"x-a"}},
+                {"match":{"model":"b"},"profile":"p","sessions":{"sticky_header":"x-b"}}]}"#,
+    );
+    let first = ruled.key_sources_at(0).expect("the first rule's sources");
+    let second = ruled.key_sources_at(1).expect("the second rule's sources");
+    assert!(!ptr::eq(first, second));
+    assert!(first.headers().eq(["x-a"]));
+    assert!(second.headers().eq(["x-b"]));
+}
+
 /// The applied document answers a request's key sources by the request
 /// too: those of the binding the request's facts resolve to. Under a
 /// document that states no request field the two questions answer alike,

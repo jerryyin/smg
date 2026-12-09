@@ -126,8 +126,10 @@ pub struct AppliedSpec {
     view_headers: Box<[(Box<str>, KeptName)]>,
     /// Each binding's routing key sources, by the binding's place in the
     /// document; none where a binding reads none
-    /// ([`AppliedSpec::key_sources_for`]).
-    key_sources: Box<[Option<KeySources>]>,
+    /// ([`AppliedSpec::key_sources_for`]). The bindings that read the
+    /// view's block share one compiled value, and those whose rule issues
+    /// a session id share a second one ([`binding_sources`]).
+    key_sources: Box<[Option<Arc<KeySources>>]>,
     /// Whether a binding reads a key source at all
     /// ([`AppliedSpec::names_key_source`]).
     #[cfg(feature = "in-process")]
@@ -217,15 +219,8 @@ impl AppliedSpec {
         digest: Digest,
         (engine, depth, signal_columns): (Engine, HashDepths, Arc<[SignalColumn]>),
     ) -> Self {
-        let sources = |binding: &BindingSpec| KeySources::of_binding(binding, &document.view);
-        let mut key_sources: Vec<_> = document.bindings.iter().map(sources).collect();
-        if key_sources.is_empty() {
-            // A document that writes no binding is decided under one binding
-            // of its one profile. That binding's requests read the spec's
-            // block as a written binding's do.
-            key_sources.push(sources(&BindingSpec::default()));
-        }
-        let key_sources: Box<[_]> = key_sources.into();
+        let key_sources = binding_sources(document);
+        let sources = || key_sources.iter().filter_map(Option::as_deref);
         // A prefix's depth is a ring's alone: every other stage that reads
         // the hashes reads them whole. The lookup of what the workers hold
         // reads them for its stage, whatever that stage declares of them.
@@ -272,14 +267,11 @@ impl AppliedSpec {
                 .iter()
                 .map(|name| (name.as_str().into(), KeptName::of(name)))
                 .collect(),
-            names_target: key_sources.iter().flatten().any(KeySources::names_target),
+            names_target: sources().any(KeySources::names_target),
             limits_tokens: limits_tokens(document),
             #[cfg(feature = "in-process")]
             named: Box::default(),
-            keys_whole: key_sources
-                .iter()
-                .flatten()
-                .all(KeySources::hands_values_whole),
+            keys_whole: sources().all(KeySources::hands_values_whole),
             overload_switch: OverloadSwitch::of(&document.bindings),
             #[cfg(feature = "in-process")]
             names_key_source: key_sources.iter().any(Option::is_some),
@@ -771,7 +763,7 @@ impl AppliedSpec {
         if !self.engine.matches_requests() {
             return None;
         }
-        let named = |at: usize| self.key_sources.get(at).and_then(Option::as_ref);
+        let named = |at: usize| self.key_sources.get(at).and_then(Option::as_deref);
         let mut places = self.engine.taker_places(model, phase);
         let first = named(places.next()?)?;
         places.all(|at| named(at) == Some(first)).then_some(first)
@@ -828,7 +820,7 @@ impl AppliedSpec {
     /// The sources the binding at `at` reads, by its place in the
     /// document. `None` where it reads none.
     pub(crate) fn key_sources_at(&self, at: u32) -> Option<&KeySources> {
-        self.key_sources.get(usize::try_from(at).ok()?)?.as_ref()
+        self.key_sources.get(usize::try_from(at).ok()?)?.as_deref()
     }
 
     /// Whether a binding of this generation reads a key source at all,
@@ -888,7 +880,7 @@ impl AppliedSpec {
     /// stands. A binding no request reaches counts too.
     #[must_use]
     pub fn reads_request_id(&self) -> bool {
-        let mut sources = self.key_sources.iter().flatten();
+        let mut sources = self.key_sources.iter().filter_map(Option::as_deref);
         sources.any(KeySources::reads_rid)
     }
 
@@ -985,6 +977,43 @@ impl AppliedSpec {
     }
 }
 
+/// The routing key sources of each binding of `document`, place for place
+/// ([`KeySources::of_binding`]). Under the view's block a binding's value
+/// follows one word of the binding alone: whether its sessions rule
+/// issues a session id. So the block is compiled twice at most, each
+/// form for the first binding that reads it, and every later one shares
+/// it: a spec of many bindings holds its sources once. Under no block
+/// each binding's rule names its own headers, and holds its own value.
+fn binding_sources(document: &PolicySpec) -> Box<[Option<Arc<KeySources>>]> {
+    let view = &document.view;
+    let compile = |binding: &BindingSpec| KeySources::of_binding(binding, view).map(Arc::new);
+    if document.bindings.is_empty() {
+        // A document that writes no binding is decided under one binding
+        // of its one profile. That binding's requests read the spec's
+        // block as a written binding's do.
+        return Box::new([compile(&BindingSpec::default())]);
+    }
+    let bindings = document.bindings.iter();
+    if view.routing_key.is_none() {
+        return bindings.map(compile).collect();
+    }
+    let mut plain = None;
+    let mut issuing = None;
+    bindings
+        .map(|binding| {
+            let shared = if binding.issues_session_id() {
+                &mut issuing
+            } else {
+                &mut plain
+            };
+            if shared.is_none() {
+                *shared = compile(binding);
+            }
+            shared.clone()
+        })
+        .collect()
+}
+
 /// Whether an admission of `document` is on and states a limit of tokens:
 /// a binding names it, and one of its limits writes `tokens_per_minute`,
 /// or the budget of one kind of token.
@@ -1028,7 +1057,7 @@ fn keyed_profiles(binding: &BindingSpec) -> Vec<&String> {
 /// every phase it covers, the encode phase among them: its request stands
 /// alone there, keyed by the sources its binding reads.
 #[cfg(feature = "in-process")]
-fn keyless_rings(document: &PolicySpec, key_sources: &[Option<KeySources>]) -> Box<[u32]> {
+fn keyless_rings(document: &PolicySpec, key_sources: &[Option<Arc<KeySources>>]) -> Box<[u32]> {
     let by_key_alone = |name: &String| {
         let stages = document.profiles.get(name).map(|profile| &profile.score);
         stages.into_iter().flatten().any(|stage| match stage {
