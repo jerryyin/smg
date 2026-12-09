@@ -10093,6 +10093,11 @@ impl Engine {
     /// one, with its ended sends. That count hands the copy each word the
     /// standing engine tells it from the copy's read on, a rank's first
     /// send too (`DispatchCredit::copy_told`).
+    ///
+    /// An admission's rate limits take no part in this call. The engine
+    /// in its host's process alone charges them, and its apply has them
+    /// take over (`Admitted::succeed_limits`): a host that swaps engines
+    /// by this call has charged none.
     pub fn succeed(&self, standing: &Engine) {
         self.succeed_counts(standing);
         #[cfg(feature = "in-process")]
