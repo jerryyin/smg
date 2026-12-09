@@ -312,8 +312,8 @@ The key `"*"` is every request that no id names, and a request of no tenant too.
 
 ### `bindings[].sessions`
 
-With `view.routing_key`, the validator refuses either header field as `left out while the spec names view.routing_key`.
-Without the block, it requires `sticky_header` as `named while the spec names no view.routing_key`.
+With `view.routing_key`, write neither `sticky_header` nor `headers`: the validator refuses either, and says the field must be `left out while the spec names view.routing_key`.
+Without the block, write `sticky_header`: the validator says it must be `named while the spec names no view.routing_key`.
 
 | Field | Type | Bounds | Default | Meaning |
 |---|---|---|---|---|
