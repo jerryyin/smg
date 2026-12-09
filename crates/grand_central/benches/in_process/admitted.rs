@@ -550,6 +550,28 @@ pub(super) fn refuses(run: &Run) -> bool {
     run.limit.is_some() && run.limit_refused
 }
 
+/// Each amount a minute that a limit of the bench states where it is to
+/// pass every request: its requests, its tokens and its output's tokens.
+const BUDGET: u64 = 4_000_000_000;
+
+/// Stops a counted run whose ends would state more tokens than one budget
+/// holds. The requests of no tenant share one counter (`--limit
+/// no-tenant`), so the limit would refuse the run's later requests, and
+/// the run would stop mid-way under a line that names no limit. A run by
+/// the clock states no count of decisions ahead: `--end-tokens 1` keeps
+/// one inside its budget.
+pub(super) fn fits_one_budget(run: &Run) {
+    let shared = run.limit == Some(Limit::NoTenant) && run.limit_tokens && !run.limit_elsewhere;
+    if !shared || refuses(run) || run.seconds != 0 {
+        return;
+    }
+    let stated = run.decisions * run.callers as u64 * u64::from(super::end_tokens());
+    assert!(
+        stated <= BUDGET,
+        "--limit no-tenant: the run's ends state {stated} tokens and its one budget holds {BUDGET}: fewer --decisions or --callers, or a smaller --end-tokens"
+    );
+}
+
 /// Writes the run's admission into `document` and names it at the cell's
 /// own binding (`--other-models`): nothing where the run asks for none. Under
 /// `elsewhere` a copy of that binding under another model's name states
@@ -728,13 +750,13 @@ pub(super) fn named(run: &Run, document: &mut PolicySpec) {
         // Amounts no counted run reaches, but for a run that a limit
         // refuses: one request a minute. The tokens are left out where the
         // run states its limits of requests alone.
-        let requests: u64 = if refuses(run) { 1 } else { 4_000_000_000 };
+        let requests: u64 = if refuses(run) { 1 } else { BUDGET };
         let mut amounts = vec![format!(r#""requests_per_minute":{requests}"#)];
         if run.limit_tokens {
-            amounts.push(r#""tokens_per_minute":4000000000"#.to_owned());
+            amounts.push(format!(r#""tokens_per_minute":{BUDGET}"#));
         }
         if run.limit_output {
-            amounts.push(r#""output_tokens_per_minute":4000000000"#.to_owned());
+            amounts.push(format!(r#""output_tokens_per_minute":{BUDGET}"#));
         }
         // The tenants a limit names (`--limit-entries`), each with the
         // limit's own amount of requests: an entry changes no answer, and

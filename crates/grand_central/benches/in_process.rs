@@ -111,18 +111,20 @@
 //! inside its decision (a single request's cell, a pair's or an encode
 //! request's).
 //! `--limit no-tenant` has the cell's binding name an admission that is on
-//! and states one limit, of amounts no counted run reaches, over requests
-//! that state no tenant: each is charged in the one counter such requests
-//! share and placed, and trued up at its end by the tokens that end
-//! states. `--limit-tokens 0` has each limit state its requests alone: no
-//! request is trued up. `--limit-output 1` has each limit state a budget
-//! for the output's tokens too, of an amount no counted run reaches: a
-//! request is charged in a counter of three numbers. `--end-tokens N` has
-//! each end state `N` tokens of its prompt, where it states 1,024. Under
-//! `--end-tokens 0` an end states no count: a request under a limit of
-//! tokens is charged, and its end moves no counter. `--limit-elsewhere 1`
-//! names the limit's admission at a binding of another model, ahead of the
-//! cell's own, which names none: no limit charges a request of the run.
+//! and states one limit over requests that state no tenant: each is
+//! charged in the one counter such requests share and placed, and trued up
+//! at its end by the tokens that end states. A counted run whose ends
+//! would state more tokens than that one budget holds is stopped ahead of
+//! its first turn. `--limit-tokens 0` has each limit state its requests
+//! alone: no request is trued up. `--limit-output 1` has each limit state
+//! a budget for the output's tokens too, of an amount no counted run
+//! reaches: a request is charged in a counter of three numbers.
+//! `--end-tokens N` has each end state `N` tokens of its prompt, where it
+//! states 1,024. Under `--end-tokens 0` an end states no count: a request
+//! under a limit of tokens is charged, and its end moves no counter.
+//! `--limit-elsewhere 1` names the limit's admission at a binding of
+//! another model, ahead of the cell's own, which names none: no limit
+//! charges a request of the run.
 //! Beside `--admission` the cell's own binding names the admission of the
 //! load limits, which states no rate limit. `--limit tenant` states the
 //! same limit over requests that each state a tenant: each request of the
@@ -134,10 +136,11 @@
 //! together, and charged in both. `--limit-entries N` has each limit name
 //! `N` tenants with a requests amount of their own, and each request state
 //! one of 1,024 ids the limits can name: a request of a named tenant reads
-//! its own amounts (`--limit tenant` or `two` alone; `0` names none, over
-//! the same requests). `--limit-refused 1` has each limit hold one request
-//! a minute: every request behind a budget's first is shed under the
-//! limits' name, and a turn answered so counts
+//! its own amounts (`--limit tenant` or `two` alone, on a cell whose
+//! callers ask the run's turn; `0` names none, over the same requests).
+//! `--limit-refused 1` has each limit hold one request a minute: every
+//! request behind a budget's first is shed under the limits' name, and a
+//! turn answered so counts
 //! (`--entry place` alone). `--labels N` has the cell's binding list one
 //! label, which the first worker of each `N` of the list carries: each
 //! request is then held to those workers. Under the cells `round_robin`,
@@ -2572,6 +2575,13 @@ fn run() -> Run {
             || (admitted::states_tenants(&run) && !run.limit_refused && run.tenants == 0),
         "--limit-entries under --limit tenant or two, with no --limit-refused and no --tenants"
     );
+    // A cell whose callers make turns of their own asks none of the run's:
+    // its timed requests would state no id that a limit names.
+    assert!(
+        run.limit_entries.is_none() || run.cell.caller.is_none(),
+        "--limit-entries on a cell whose callers ask the run's turn"
+    );
+    admitted::fits_one_budget(&run);
     run
 }
 
