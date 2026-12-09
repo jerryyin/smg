@@ -529,12 +529,13 @@ fn a_limit_takes_over_what_its_place_spent_and_the_new_amount_at_once() {
 }
 
 /// A limit that gains or loses its output budget takes over what its place
-/// spent of requests and tokens, with its counts. The output's budget
-/// starts full where it comes, and its debt ends where it goes.
+/// spent of requests and tokens, as the push settled it. Its counts start
+/// from zero. The output's budget starts full where it comes, and its debt
+/// ends where it goes: a tenant with no other debt then takes no place.
 #[test]
 fn a_limit_keeps_what_was_spent_where_its_output_budget_comes_or_goes() {
     let limit = |output| Limit::new([Some(2), None, output], 1.0);
-    let who = tenant(1);
+    let (who, other) = (tenant(1), tenant(2));
     // How many of five requests of `tenant` the limit charges at `now`.
     let passes = |limit: &Limit, tenant, now| {
         let passed = |_: &u8| judge(slice::from_ref(limit), tenant, 0, now).is_none();
@@ -552,9 +553,12 @@ fn a_limit_keeps_what_was_spent_where_its_output_budget_comes_or_goes() {
     }
     assert_eq!(standing.tally(), ([4, 6, 0], 1));
 
+    // The engine settles the standing limit at a push, and the next one
+    // takes over then.
+    standing.settle(MINUTE);
     let gained = limit(Some(10));
     gained.succeed(&standing);
-    assert_eq!(gained.tally(), ([4, 6, 0], 1), "the counts go on");
+    assert_eq!(gained.tally(), ([0; 3], 1), "the counts start from zero");
     for tenant in [NOBODY, who] {
         assert_eq!(
             passes(&gained, tenant, MINUTE),
@@ -567,33 +571,49 @@ fn a_limit_keeps_what_was_spent_where_its_output_budget_comes_or_goes() {
             "{tenant}: a full budget"
         );
     }
-    assert_eq!(gained.read().refused, [16, 0, 0]);
+    assert_eq!(gained.read().refused, [10, 0, 0]);
     assert_eq!(gained.read().told, Some(0));
 
-    // A minute later the tenant asks once, and its answer of thirty tokens
-    // leaves its output twenty in debt.
+    // A minute later another tenant's answer of forty tokens leaves its
+    // output thirty in debt. The first tenant asks once, forty-five
+    // seconds behind it.
     let later = 2 * MINUTE;
-    let word = trued::charged(slice::from_ref(&gained), who, 0, later);
-    trued::true_up(slice::from_ref(&gained), word, 0, 30, || later);
-    assert_eq!(output(&gained, who), Some(30.0));
-    assert_eq!(gained.read().told, Some(30));
+    let word = trued::charged(slice::from_ref(&gained), other, 0, later);
+    trued::true_up(slice::from_ref(&gained), word, 0, 40, || later);
+    assert_eq!(output(&gained, other), Some(40.0));
+    assert_eq!(gained.read().told, Some(40));
+    let asked = later + 45 * SECOND;
+    assert_eq!(judge(slice::from_ref(&gained), who, 0, asked), None);
 
+    // Five seconds on, the output's budget goes. The other tenant's
+    // request has filled again and its debt ends: it takes no place.
+    let pushed = asked + 5 * SECOND;
+    gained.settle(pushed);
+    assert_eq!(gained.held(), 2, "a debt of the output keeps a counter");
     let lost = limit(None);
     lost.succeed(&gained);
-    assert_eq!(output(&lost, who), None, "the debt ended with the budget");
+    assert_eq!(lost.tally(), ([0; 3], 1), "the first tenant's alone");
+    assert_eq!(output(&lost, who), None);
     assert_eq!(lost.read().told, None);
-    assert_eq!(passes(&lost, who, later), 1, "one request is still spent");
-    assert_eq!(lost.tally(), ([6, 20, 0], 1));
+    assert_eq!(passes(&lost, who, pushed), 1, "one request is still spent");
+    assert_eq!(passes(&lost, other, pushed), 2, "a full budget");
 
+    lost.settle(pushed);
     let again = limit(Some(10));
     again.succeed(&lost);
-    assert_eq!(output(&again, who), Some(0.0), "a full budget once more");
+    for tenant in [who, other] {
+        assert_eq!(
+            output(&again, tenant),
+            Some(0.0),
+            "{tenant}: a full budget once more"
+        );
+    }
     assert_eq!(
         again.read().told,
         Some(0),
         "the output is told from nothing"
     );
-    assert_eq!(passes(&again, who, later), 0);
+    assert_eq!(passes(&again, who, pushed), 0);
 }
 
 /// A settle pays a counter the time it idled by the amounts it was spent

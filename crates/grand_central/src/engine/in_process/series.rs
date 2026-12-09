@@ -151,8 +151,8 @@ impl InProcess {
     ///   or `past-bound`. A count goes on across an applied document, for
     ///   the limit at the same place of the admission's list. Where that
     ///   document turns the limit's budget of output tokens on or off,
-    ///   the rows of that budget start from zero or end, and every other
-    ///   row goes on.
+    ///   the limit's rows start from zero, as a new limit's do: each
+    ///   tenant keeps what it has spent, and no row goes down.
     ///
     ///   `amount` names the first amount that had no room for the
     ///   request, under `refused`: `requests`, `tokens` or
@@ -170,7 +170,7 @@ impl InProcess {
     ///   budget of output tokens, its own or a named tenant's, has the
     ///   row, a count of zero too, and a limit with none has no row. An
     ///   end that states no output adds nothing. A count goes on across an
-    ///   applied document as the limit's counters do.
+    ///   applied document under which the limit keeps such a budget.
     ///
     /// One more, under a document that states a tenant's highest band
     /// (`tenants`), with an admission or with none:

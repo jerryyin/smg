@@ -251,9 +251,11 @@ pub(super) struct Host {
 /// Checks the admissions `spec` lists: their count, each name, which is
 /// written as a signal's, and each field by its path. `signals` are the
 /// document's, resolved. An admission that is on is noted in `deferred`
-/// by what `host` says, then by a rate limit with a budget under one
-/// request or one token, then by a rate limit where the build runs none,
-/// and last by the lack of a build without the engine over worker lists.
+/// in this order: by what `host` says of its bands, of its hold and of
+/// its tenants (a limit's amounts for a tenant, then a queue's order by
+/// tenant); then by a rate limit with a budget under one request or one
+/// token; then by a rate limit where the build runs none; and last by the
+/// lack of a build without the engine over worker lists.
 /// A host that states no request's tenant runs a rate limit too: every
 /// request counts there under the one budget of the requests that state
 /// none. Such a host is refused the amounts that a limit states for a

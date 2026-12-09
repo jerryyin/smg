@@ -21,6 +21,10 @@ fn a_named_tenant_is_charged_by_its_own_amounts_and_the_others_by_the_limits() {
         .tenants
         .insert("gold".to_owned(), TenantSpec::default());
     let engine = hosted(&document);
+    // The section lists a tenant and states no highest band: the document
+    // reads each request's tenant for the limit, and cuts no band.
+    let reads = engine.in_force().spec.engine().asks_of_callers();
+    assert_eq!(reads, (true, false));
     let members = PublishedList::new(pool(2));
     // How many of six requests of `tenant` are placed, and the amount that
     // kept the last of the others out.

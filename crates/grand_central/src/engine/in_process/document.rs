@@ -1616,18 +1616,19 @@ impl InProcess {
                 self.word_caught(|| new.membership_stages_at(&joined, &|| 0));
             });
         }
-        next.spec.engine().succeed(standing.spec.engine());
-        if let Some(ids) = &ids {
-            self.told(&new, &Membership::Snapshot(ids));
-        }
-        // The standing document's limits settle their counters, the last
-        // step ahead of the swap: its amounts pay the time a counter
-        // idled under it, and the next document's amounts pay the time
-        // behind this instant alone.
+        // The standing document's limits settle their counters ahead of
+        // the take-over: its amounts pay the time a counter idled under
+        // it, and the next document's amounts pay the time behind this
+        // instant alone. A limit that takes a copy of its counters takes
+        // them settled.
         if standing.charges {
             if let Some(admitted) = standing.spec.engine().admitted() {
                 admitted.settle(&self.clock, Instant::now());
             }
+        }
+        next.spec.engine().succeed(standing.spec.engine());
+        if let Some(ids) = &ids {
+            self.told(&new, &Membership::Snapshot(ids));
         }
         let (number, words) = (next.applied, next.words());
         // A standing document that holds requests issues no decode side

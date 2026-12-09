@@ -497,8 +497,8 @@ fn a_rate_limit_counts_a_request_of_every_band_and_the_load_limits_judge_their_o
 }
 
 /// A limit at the same place keeps its counts and uses the new amount.
-/// One that gains an output budget keeps what was spent too. A document
-/// with no admission charges nothing.
+/// One that gains an output budget keeps what was spent, and its counts
+/// start from zero. A document with no admission charges nothing.
 #[test]
 fn a_limit_goes_on_under_a_later_document_at_the_same_place() {
     let requests = |amount: u32| json!([{ "requests_per_minute": amount }]);
@@ -534,11 +534,11 @@ fn a_limit_goes_on_under_a_later_document_at_the_same_place() {
     engine.apply(next).expect("a number above the standing one");
     assert_eq!(
         limits_of(engine),
-        [([5, 2, 0], 0)],
-        "the counts go on beside the output budget"
+        [([0; 3], 0)],
+        "the counts start from zero beside the output budget"
     );
     assert!(place().is_err(), "the five stay spent");
-    assert_eq!(limits_of(engine), [([5, 3, 0], 0)]);
+    assert_eq!(limits_of(engine), [([0, 1, 0], 0)]);
 
     let mut none = stock("round_robin");
     none.generation = 4;
@@ -556,12 +556,24 @@ fn a_limit_goes_on_under_a_later_document_at_the_same_place() {
 /// spent of an amount that fills ten again in a microsecond, and a
 /// document of one request a minute is pushed two milliseconds behind
 /// them. Both the shared counter and a named tenant's counter fill
-/// before the new amount takes effect.
+/// before the new amount takes effect. So they do where the pushed
+/// document gives the limit a budget of output tokens: the limit copies
+/// its counters as the push settled them, and its counts start from zero.
 #[test]
 fn a_pushed_amount_pays_no_time_its_counter_idled_ahead_of_the_push() {
-    for tenant in [None, Some("a")] {
-        let limits = |amount: u32| json!([{ "requests_per_minute": amount }]);
-        let engine = hosted(&limiting(stock("round_robin"), 1, limits(600_000_000)));
+    let plain = json!({ "requests_per_minute": 1 });
+    let with_output = json!({ "requests_per_minute": 1, "output_tokens_per_minute": 10 });
+    // The requests that the limit counted ahead of the push go on in its
+    // count where its counters stay as they are.
+    let cases = [
+        (None, &plain, 3),
+        (Some("a"), &plain, 3),
+        (None, &with_output, 0),
+        (Some("a"), &with_output, 0),
+    ];
+    for (tenant, pushed, counted) in cases {
+        let wide = json!([{ "requests_per_minute": 600_000_000 }]);
+        let engine = hosted(&limiting(stock("round_robin"), 1, wide));
         let list = pool(2);
         let members = PublishedList::new(Arc::clone(&list));
         let place = || {
@@ -575,26 +587,26 @@ fn a_pushed_amount_pays_no_time_its_counter_idled_ahead_of_the_push() {
         let held = usize::from(tenant.is_some());
         assert_eq!(limits_of(engine), [([3, 0, 0], held)], "{tenant:?}");
         thread::sleep(Duration::from_millis(2));
-        let narrower = applied(&limiting(stock("round_robin"), 2, limits(1)));
+        let narrower = applied(&limiting(stock("round_robin"), 2, json!([pushed])));
         engine
             .apply(narrower)
             .expect("a number above the standing one");
         assert_eq!(
             limits_of(engine),
-            [([3, 0, 0], 0)],
-            "{tenant:?}: the counts go on and the counter is full"
+            [([counted, 0, 0], 0)],
+            "{tenant:?} under {pushed}: the counter is full"
         );
         assert_eq!(place(), Ok(()));
         assert_eq!(
             limits_of(engine),
-            [([4, 0, 0], held)],
-            "{tenant:?}: the standing amount paid the two milliseconds"
+            [([counted + 1, 0, 0], held)],
+            "{tenant:?} under {pushed}: the standing amount paid the two milliseconds"
         );
         assert!(place().is_err());
         assert_eq!(
             limits_of(engine),
-            [([4, 1, 0], held)],
-            "{tenant:?}: one request a minute behind the push"
+            [([counted + 1, 1, 0], held)],
+            "{tenant:?} under {pushed}: one request a minute behind the push"
         );
     }
 }

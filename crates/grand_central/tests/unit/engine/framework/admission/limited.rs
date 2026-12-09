@@ -118,8 +118,8 @@ fn a_limit_goes_on_at_its_place_under_its_admissions_name() {
     next.succeed(&standing);
     assert_eq!(
         counted(&next, "budget"),
-        [(3, 1, 0), (3, 1, 0), (0, 0, 0)],
-        "the first two places keep their counts"
+        [(3, 1, 0), (0, 0, 0), (0, 0, 0)],
+        "the first place keeps its counts"
     );
     let limits = next.limits_of(0);
     assert_eq!(

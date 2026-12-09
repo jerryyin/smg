@@ -1578,9 +1578,9 @@ impl Engine {
 impl Engine {
     /// Takes the highest bands that the document's `tenants` states: the
     /// engine over worker lists cuts each request's band by them. A
-    /// section with no entry leaves the engine with no table. Called ahead
-    /// of [`Self::match_requests`], which hands the table to the walk of
-    /// the bindings.
+    /// section in which no entry states a highest band leaves the engine
+    /// with no table. Called ahead of [`Self::match_requests`], which
+    /// hands the table to the walk of the bindings.
     pub(crate) fn bound_tenants(&mut self, tenants: &BTreeMap<String, TenantSpec>) {
         self.tenant_bands = TenantBands::of(tenants);
     }
@@ -1611,8 +1611,8 @@ impl Engine {
 /// reader behind that reads the cut band: an admission's range and its
 /// counts, a plugin's view. A binding's match cuts the band it reads by
 /// itself, of whatever facts it is asked (`ByModel::walked`). The table
-/// is one document's: the engine of a document with no such section holds
-/// none, and a request under it pays one test.
+/// is one document's: the engine of a document that states no tenant's
+/// highest band holds none, and a request under it pays one test.
 #[cfg(feature = "in-process")]
 #[derive(Debug)]
 pub(crate) struct TenantBands {
@@ -1627,15 +1627,21 @@ pub(crate) struct TenantBands {
 
 #[cfg(feature = "in-process")]
 impl TenantBands {
-    /// The table of `tenants`: `None` where the section writes no entry.
+    /// The table of `tenants`: `None` where no entry of the section states
+    /// a highest band. A section that lists its tenants alone, as a rate
+    /// limit's amounts for a tenant ask, cuts no band: the engine then
+    /// asks its host for no band and a request pays the one test.
     fn of(tenants: &BTreeMap<String, TenantSpec>) -> Option<Arc<Self>> {
+        if tenants.values().all(|entry| entry.max_priority.is_none()) {
+            return None;
+        }
         let others = tenants.get(EVERY_OTHER_TENANT);
         let others = others.and_then(|entry| entry.max_priority);
         let named = tenants.iter().filter(|(id, _)| *id != EVERY_OTHER_TENANT);
         let named = named.map(|(id, entry)| (Tenant::of(id), entry.max_priority));
         let mut named: Box<[_]> = named.collect();
         named.sort_by_key(|(tenant, _)| tenant.hash);
-        (!tenants.is_empty()).then(|| Arc::new(Self { named, others }))
+        Some(Arc::new(Self { named, others }))
     }
 
     /// The band that a request of `tenant` is decided in where it states
