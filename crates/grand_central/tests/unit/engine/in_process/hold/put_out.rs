@@ -1,13 +1,14 @@
 //! A band that may put a placed request out, in a host's own process, from
-//! the document to the refusal: a queue of an admission's scheduler says
+//! the document to the put-back: a queue of an admission's scheduler says
 //! `can_preempt`, an arrival of its bands that takes a ticket puts one
-//! placed request of a lower band out, and the end of that request hands
-//! its room to the ticket.
+//! placed request of a lower queue out, as far as that queue's own word
+//! reaches (`preemptible`), and the end of that request's placement hands
+//! its room to the ticket. A request that sent no byte is put back: it
+//! waits again, first in its own queue.
 
 use std::{
     fmt,
     future::Future,
-    num::NonZeroU16,
     pin::pin,
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -23,21 +24,36 @@ use smg_worker::load::state::{one_rank_load_reqs_only, LoadSnapshot};
 
 use super::*;
 use crate::{
-    engine::{in_process::task::tests::reports, Preemptible, Refusal, WorkerId},
+    engine::{
+        framework::admission::{put_out::Carried, Part},
+        in_process::{
+            task::tests::reports,
+            tickets::{Back, PutBack, Rooms},
+        },
+        Preemptible, Refusal, WorkerId,
+    },
     tracking::Placement,
 };
 
 /// `document`, whose admission `batch` holds its bands in two queues: the
 /// bands from -10 to -1, which may put a placed request of a lower band
-/// out, and every band under them. Each keeps the size of the document's
-/// one queue, which is the cap of both.
+/// out, and every band under them, whose requests may be put out ahead of
+/// their first byte. Each keeps the size of the document's one queue,
+/// which is the cap of both.
 pub(super) fn putting_out(document: PolicySpec) -> PolicySpec {
+    reaching(document, "before_first_byte")
+}
+
+/// [`putting_out`], where the lower queue says `reach` of its own requests
+/// (its `preemptible`).
+fn reaching(document: PolicySpec, reach: &str) -> PolicySpec {
     let scheduler = document.admissions["batch"].scheduler.as_ref();
     let size = scheduler.expect("a scheduler").queues[0].size;
     let right = json!({ "min": -10, "max": -1 });
+    let under = json!({ "max": -11 });
     let queues = json!([
         { "priority": right, "size": size, "timeout_ms": 1000, "can_preempt": true },
-        { "priority": { "max": -11 }, "size": size, "timeout_ms": 1000 },
+        { "priority": under, "size": size, "timeout_ms": 1000, "preemptible": reach },
     ]);
     queued(document, queues)
 }
@@ -62,6 +78,12 @@ fn put_out(wait: &Preemptible) -> Option<Unplaced> {
     }
 }
 
+/// How many tickets wait on the file of `engine`, over every admission.
+fn waiting(engine: &InProcess) -> u32 {
+    let waiting = engine.tickets.waiting();
+    waiting.iter().map(|(_, tickets)| tickets).sum()
+}
+
 /// How many requests of the band -100 `engine` counted as put out by an
 /// arrival of a band outside the contract's four: `None` while it counted
 /// none, since a pair with such a band is told only where it counted.
@@ -79,11 +101,12 @@ fn counted_out(engine: &InProcess) -> Option<u64> {
 
 /// An arrival of a band whose queue says `can_preempt` finds the load limit
 /// full: it takes a ticket, and the request of the lower band that was
-/// placed last is put out. That request's wait ends with the refusal of its
-/// own kind, under a hint of one second, and no byte of its answer may go.
-/// The request placed first stands. Where the host ends the request put
-/// out and lets its wait go, the arrival's ticket takes its turn in that
-/// call: no report and no pass of the upkeep comes between.
+/// placed last is put out. That request's wait ends with the ticket of its
+/// put-back, and no byte of its answer may go. The request placed first
+/// stands. Where the host ends the request put out and lets its wait go,
+/// the arrival's ticket takes its turn in that call: no report and no pass
+/// of the upkeep comes between. This host takes no turn of the ticket it
+/// was handed: the wait that it lets go gives that ticket up.
 #[tokio::test]
 async fn an_arrival_with_the_right_puts_out_the_request_placed_last_and_takes_its_room() {
     let engine = engine_of_two(4);
@@ -111,21 +134,32 @@ async fn an_arrival_with_the_right_puts_out_the_request_placed_last_and_takes_it
         put_out(&first_wait).is_none(),
         "the request placed first stands"
     );
-    let refusal = put_out(&second_wait).expect("the request placed last is put out");
-    let retry_after = NonZeroU16::new(1);
-    assert_eq!(refusal.refusal(), Some(Refusal::Preempted { retry_after }));
+    let back = put_out(&second_wait).expect("the request placed last is put out");
+    assert!(matches!(back, Unplaced::Held(_)), "put back: {back:?}");
+    assert_eq!(
+        back.refusal(),
+        None,
+        "a request put back is refused nothing"
+    );
     assert!(!second_wait.first_byte(), "no byte of its answer may go");
     assert_eq!(counted_out(engine), Some(1));
+    assert_eq!(
+        waiting(engine),
+        2,
+        "the arrival's ticket and the put-back's"
+    );
     assert_eq!(
         held(engine),
         (vec![2.0], 2),
         "its part stands until its host ends it"
     );
 
-    // The host ends the request it was told to give up, then lets the wait
-    // go: the room is handed to the ticket there.
+    // The host ends the request it was told to stop, then lets the wait
+    // go: the room is handed to the arrival's ticket there, and the ticket
+    // of the put-back, which no host took, leaves the file.
     drop(second);
     drop(second_wait);
+    assert_eq!(waiting(engine), 0, "one turned, one given up");
     assert_eq!(engine.turn(ticket).await, Turn::Now);
     assert_eq!(held(engine).0, [2.0], "the turn booked the arrival's part");
     let (placed, wait) = place(-5, Some(ticket));
@@ -138,6 +172,503 @@ async fn an_arrival_with_the_right_puts_out_the_request_placed_last_and_takes_it
     assert!(put_out(&first_wait).is_none());
     assert!(first_wait.first_byte());
     drop((first, placed, first_wait));
+}
+
+/// A request that an arrival puts out ahead of its first byte is put back:
+/// its wait ends with a ticket, and with no refusal. Its host takes the
+/// ticket's turn and ends the placement, whose end hands the room to the
+/// arrival. The request then waits as the first of its own queue: the
+/// arrival's end gives it its turn, ahead of a request of its band that
+/// took its ticket before it was put back.
+#[tokio::test]
+async fn a_request_put_out_ahead_of_its_first_byte_is_put_back_first_in_its_queue() {
+    let engine = engine_of_two(4);
+    let members = PublishedList::new(pool(2));
+    let place = |priority: i32, ticket: Option<Ticket>| {
+        let request = request(priority, 0, ticket, WorkerLists::Single(members.lent()));
+        engine.preemptible(|| engine.place(&request))
+    };
+    let (first, first_wait) = place(-100, None);
+    let (second, second_wait) = place(-100, None);
+    let second_wait = second_wait.expect("a band under the queue is listed");
+    // A request of the lower queue that finds no room waits there first.
+    let (earlier, _) = place(-100, None);
+    let Err(Unplaced::Held(earlier)) = earlier.map(|_| ()) else {
+        panic!("the load limit is full: the request takes a ticket");
+    };
+    let (arrival, _) = place(-5, None);
+    let Err(Unplaced::Held(ticket)) = arrival.map(|_| ()) else {
+        panic!("the load limit is full: the arrival takes a ticket");
+    };
+    let back = put_out(&second_wait).expect("the request placed last is put out");
+    let Unplaced::Held(back) = back else {
+        panic!("put back, and not refused: {back:?}");
+    };
+    assert!(!second_wait.first_byte(), "no byte of its answer may go");
+    assert_eq!(put_out(&second_wait), Some(Unplaced::Held(back)), "once");
+
+    // Its host takes the ticket's turn, then ends the request and lets the
+    // old wait go: the room goes to the arrival.
+    let turn = engine.turn(back);
+    drop(second);
+    drop(second_wait);
+    assert_eq!(engine.turn(ticket).await, Turn::Now);
+    let (placed, _) = place(-5, Some(ticket));
+    let placed = placed.expect("its turn came");
+
+    // The arrival ends: the request that was put back goes ahead of the
+    // ticket that its queue held before it.
+    drop(placed);
+    engine.sweep(Instant::now());
+    assert_eq!(turn.await, Turn::Now);
+    let (again, wait) = place(-100, Some(back));
+    let again = again.expect("its turn came");
+    assert!(
+        wait.is_none(),
+        "a request that was put back is listed no more"
+    );
+    let (waits, _) = place(-100, Some(earlier));
+    assert!(
+        matches!(waits.map(|_| ()), Err(Unplaced::Held(_))),
+        "the earlier ticket waits on behind it"
+    );
+    drop((first, first_wait, again));
+}
+
+/// The engine of [`engine_of_two`], whose lower queue is `under`: the
+/// queue with the right holds four tickets, which is the cap of both.
+fn engine_over(under: &Value) -> &'static InProcess {
+    let load_limits = json!([{ "used": { "sent.requests": 1 }, "capacity_per_worker": 1 }]);
+    let document = holding(stock("round_robin"), 1, load_limits, 4);
+    let right = json!({ "min": -10, "max": -1 });
+    let queues = json!([
+        { "priority": right, "size": 4, "timeout_ms": 1000, "can_preempt": true },
+        under,
+    ]);
+    hosted(&queued(document, queues))
+}
+
+/// How many tickets of the admission `batch` the page of `engine` counts
+/// as ended by `end`, over every band.
+fn ended_by(engine: &InProcess, end: &str) -> u64 {
+    let mut page = String::new();
+    engine.render_series(&mut page);
+    let label = format!(r#"end="{end}""#);
+    let counts = page.lines().filter_map(|line| {
+        let row = line.strip_prefix("smg_policy_admission_tickets_total{")?;
+        let (labels, count) = row.split_once("} ")?;
+        let ours = labels.contains(r#"admission="batch""#) && labels.contains(&label);
+        ours.then(|| count.parse::<u64>().expect("a count"))
+    });
+    counts.sum()
+}
+
+/// A request that is put back waits what its first ticket left it, and no
+/// longer. One request waits on a ticket for forty milliseconds, takes its
+/// turn up and is put out: the ticket of its put-back states its queue's
+/// longest wait less that time. The queue's entry states the whole wait:
+/// the put-back's ticket does not read it again.
+#[tokio::test]
+async fn a_put_back_waits_what_its_first_ticket_left_it() {
+    let engine = engine_of_two(4);
+    let members = PublishedList::new(pool(2));
+    let place = |priority: i32, ticket: Option<Ticket>| {
+        let request = request(priority, 0, ticket, WorkerLists::Single(members.lent()));
+        engine.preemptible(|| engine.place(&request))
+    };
+    let (first, first_wait) = place(-100, None);
+    let (second, second_wait) = place(-100, None);
+    let (third, _) = place(-100, None);
+    let Err(Unplaced::Held(waited)) = third.map(|_| ()) else {
+        panic!("the load limit is full: the request takes a ticket");
+    };
+    let whole = waited.max_wait_micros;
+    assert!(whole > 900_000, "its queue's longest wait: {whole}");
+    thread::sleep(Duration::from_millis(40));
+
+    // The request placed first ends, and the upkeep's pass wakes the
+    // order: the ticket takes its room, and its request is listed where it
+    // takes the turn up.
+    drop((first, first_wait));
+    engine.sweep(Instant::now());
+    assert_eq!(engine.turn(waited).await, Turn::Now);
+    let (third, third_wait) = place(-100, Some(waited));
+    let third = third.expect("its turn came");
+    let third_wait = third_wait.expect("a request that took its turn up is listed");
+
+    // An arrival with the right puts it out: it was placed last.
+    let (arrival, _) = place(-5, None);
+    assert!(matches!(arrival.map(|_| ()), Err(Unplaced::Held(_))));
+    let back = put_out(&third_wait).expect("the request placed last is put out");
+    let Unplaced::Held(back) = back else {
+        panic!("put back, and not refused: {back:?}");
+    };
+    assert!(
+        back.max_wait_micros <= whole - 40_000,
+        "the wait that its first ticket left: {} of {whole}",
+        back.max_wait_micros
+    );
+    assert!(back.max_wait_micros > 0, "and some of it is left");
+    drop((second, second_wait, third, third_wait));
+}
+
+/// A request that is put back is filed where its queue holds its `size` of
+/// tickets: the request was placed, and a refusal here would end one that
+/// the document only meant to delay. The lower queue holds one ticket
+/// here. One request of it waits, and the next one is refused. The ticket
+/// of a put-back is filed all the same, and stands ahead of the one that
+/// waited.
+#[test]
+fn a_put_back_is_filed_where_its_queue_is_full() {
+    let under = json!({
+        "priority": { "max": -11 },
+        "size": 1,
+        "timeout_ms": 1000,
+        "preemptible": "before_first_byte",
+    });
+    let engine = engine_over(&under);
+    let members = PublishedList::new(pool(2));
+    let place = |priority: i32, ticket: Option<Ticket>| {
+        let request = request(priority, 0, ticket, WorkerLists::Single(members.lent()));
+        engine.preemptible(|| engine.place(&request))
+    };
+    let (first, first_wait) = place(-100, None);
+    let (second, second_wait) = place(-100, None);
+    let second_wait = second_wait.expect("a band under the queue is listed");
+    let (earlier, _) = place(-100, None);
+    assert!(
+        matches!(earlier.map(|_| ()), Err(Unplaced::Held(_))),
+        "the queue's one ticket"
+    );
+    let (over, _) = place(-100, None);
+    let over = over.map(|_| ()).expect_err("the queue is full");
+    assert!(
+        matches!(over, Unplaced::Shed { .. }),
+        "an arrival is refused there: {over:?}"
+    );
+
+    let (arrival, _) = place(-5, None);
+    assert!(matches!(arrival.map(|_| ()), Err(Unplaced::Held(_))));
+    let back = put_out(&second_wait).expect("the request placed last is put out");
+    assert!(
+        matches!(back, Unplaced::Held(_)),
+        "put back over a full queue: {back:?}"
+    );
+    assert_eq!(
+        waiting(engine),
+        3,
+        "the queue's own ticket, the arrival's and the put-back's"
+    );
+    drop((first, first_wait, second, second_wait));
+}
+
+/// The ticket of a put-back is its wait's until its host takes the
+/// ticket's turn. A host that lets the wait go ahead of that call gives the
+/// ticket up: the engine counts no end for it, since no client gave a held
+/// request up. The turn of the number that such a host kept comes at once,
+/// as that of any number that names no ticket, and the request then asks
+/// as a new arrival: it waits behind the tickets of its band.
+#[tokio::test]
+async fn a_wait_let_go_ahead_of_the_taking_gives_the_put_backs_ticket_up() {
+    let engine = engine_of_two(4);
+    let members = PublishedList::new(pool(2));
+    let place = |priority: i32, ticket: Option<Ticket>| {
+        let request = request(priority, 0, ticket, WorkerLists::Single(members.lent()));
+        engine.preemptible(|| engine.place(&request))
+    };
+    let (first, first_wait) = place(-100, None);
+    let (second, second_wait) = place(-100, None);
+    let second_wait = second_wait.expect("a band under the queue is listed");
+    let (earlier, _) = place(-100, None);
+    let Err(Unplaced::Held(earlier)) = earlier.map(|_| ()) else {
+        panic!("the load limit is full: the request takes a ticket");
+    };
+    let (arrival, _) = place(-5, None);
+    let Err(Unplaced::Held(ticket)) = arrival.map(|_| ()) else {
+        panic!("the load limit is full: the arrival takes a ticket");
+    };
+    let back = put_out(&second_wait).expect("the request placed last is put out");
+    let Unplaced::Held(back) = back else {
+        panic!("put back, and not refused: {back:?}");
+    };
+    assert_eq!(waiting(engine), 3);
+
+    // Its host ends the request and lets the wait go, and only then asks
+    // for the turn.
+    drop(second);
+    drop(second_wait);
+    assert_eq!(
+        waiting(engine),
+        1,
+        "the arrival's turn came, and the put-back's ticket left"
+    );
+    assert_eq!(
+        ended_by(engine, "client"),
+        0,
+        "no client gave a held request up"
+    );
+    assert_eq!(engine.turn(back).await, Turn::Now, "it names no ticket");
+    let (again, _) = place(-100, Some(back));
+    let Err(Unplaced::Held(behind)) = again.map(|_| ()) else {
+        panic!("no room: it waits as a new arrival");
+    };
+    assert_ne!(behind.id, back.id, "a ticket of its own");
+
+    // Room opens: the ticket that its band held before it goes first.
+    assert_eq!(engine.turn(ticket).await, Turn::Now);
+    let (placed, _) = place(-5, Some(ticket));
+    drop(placed.expect("its turn came"));
+    engine.sweep(Instant::now());
+    assert_eq!(engine.turn(earlier).await, Turn::Now);
+    drop((first, first_wait));
+}
+
+/// The order of a band runs behind a put-back's turn, in the same call.
+/// The lower queue says `best-fit` here. A request that was put back
+/// leads its band, ahead of a large ticket and a small one. Room opens
+/// for the put-back and eighty tokens more: the put-back goes first, by
+/// arrival, and the band's pass then gives the small ticket its turn,
+/// past the large one that does not fit.
+#[tokio::test]
+async fn a_bands_pass_follows_a_put_backs_turn_in_the_same_call() {
+    let ids = [7_u32; 150];
+    let load_limits = json!([{ "used": { "sent.tokens": 1 }, "capacity_per_worker": 100 }]);
+    let queues = json!([
+        { "priority": { "min": -10, "max": -1 }, "size": 4, "timeout_ms": 1000, "can_preempt": true },
+        {
+            "priority": { "max": -11 },
+            "size": 4,
+            "timeout_ms": 5000,
+            "starvation_threshold_ms": 4999,
+            "order": "best-fit",
+            "preemptible": "before_first_byte",
+        },
+    ]);
+    let engine = hosted(&queued(
+        holding(stock("round_robin"), 1, load_limits, 4),
+        queues,
+    ));
+    let members = PublishedList::new(pool(2));
+    let place = |priority: i32, tokens: usize, ticket: Option<Ticket>| {
+        let prompt = Prompt {
+            tokens: Some(&ids[..tokens]),
+            ..Prompt::NONE
+        };
+        let lists = WorkerLists::Single(members.lent());
+        let request = PlaceRequest {
+            prompt,
+            ..request(priority, 0, ticket, lists)
+        };
+        engine.preemptible(|| engine.place(&request))
+    };
+    let waits = |answer: Result<_, Unplaced>| match answer.map(|_| ()) {
+        Err(Unplaced::Held(ticket)) => ticket,
+        other => panic!("no room for it: {other:?}"),
+    };
+    let (stays, stays_wait) = place(-100, 140, None);
+    let (victim, victim_wait) = place(-100, 60, None);
+    let (stays, victim) = (stays.expect("room"), victim.expect("room"));
+    let victim_wait = victim_wait.expect("a band under the queue is listed");
+    let large = waits(place(-100, 100, None).0);
+    let small = waits(place(-100, 30, None).0);
+    let arrival = waits(place(-5, 60, None).0);
+    let back = put_out(&victim_wait).expect("the request placed last is put out");
+    let Unplaced::Held(back) = back else {
+        panic!("put back, and not refused: {back:?}");
+    };
+
+    // Its host takes the turn, ends the request and lets the wait go: the
+    // arrival takes its room.
+    let turn = engine.turn(back);
+    drop(victim);
+    drop(victim_wait);
+    assert_eq!(engine.turn(arrival).await, Turn::Now);
+    assert_eq!(
+        held(engine).0,
+        [200.0],
+        "the request that stays, and the arrival"
+    );
+
+    // 140 tokens open, and the upkeep's pass wakes the order. The
+    // put-back takes 60 of them. Of the 80 that are left the large ticket
+    // takes none, and the small one fits.
+    drop((stays, stays_wait));
+    engine.sweep(Instant::now());
+    assert_eq!(
+        held(engine).0,
+        [150.0],
+        "the arrival, the put-back and the small one"
+    );
+    assert_eq!(turn.await, Turn::Now);
+    assert_eq!(
+        engine.turn(small).await,
+        Turn::Now,
+        "the pass ran behind the put-back's turn"
+    );
+    let _waits_on = large;
+}
+
+/// The ticket of a put-back states the document whose limits charged its
+/// request, as the request's first ticket did: its turn's word gives back
+/// under that document alone. A request that passed with no ticket was
+/// charged by the document that lent the load limits that listed it, so
+/// its put-back states the document in force. One that waited on a ticket
+/// of an earlier document states that one.
+#[test]
+fn a_put_backs_ticket_states_the_document_that_charged_its_request() {
+    let engine = engine_of_two(4);
+    // One request asks the model's list, so that the load limits count
+    // its workers: two tickets then take their turns with their parts
+    // booked.
+    let members = PublishedList::new(pool(2));
+    let asked = request(-100, 0, None, WorkerLists::Single(members.lent()));
+    drop(engine.place(&asked).expect("room"));
+    let document = engine.in_force();
+    let in_force = Rooms::number(&*document);
+    let room = Rooms::room(&*document, "batch", MODEL, FIRST).expect("the load limits");
+    let file = |under: Option<u64>| {
+        let back = PutBack {
+            room: &room,
+            model: MODEL,
+            band: -100,
+            part: Part::default(),
+            pools: FIRST,
+            carried: Carried {
+                under,
+                ..Carried::default()
+            },
+        };
+        let filed = engine.tickets.put_back(&back, &*document, Instant::now());
+        let Back::Filed { id, .. } = filed else {
+            panic!("filed: {filed:?}");
+        };
+        id
+    };
+    let (own, earlier) = (file(None), file(Some(in_force.wrapping_sub(1))));
+    // Room stands open: the upkeep's pass gives both their turns.
+    engine.sweep(Instant::now());
+    let under = |id| engine.tickets.turned_under(id, MODEL, FIRST);
+    assert_eq!(under(own), Some(in_force), "the document that listed it");
+    assert_eq!(
+        under(earlier),
+        Some(in_force.wrapping_sub(1)),
+        "the document that issued its first ticket"
+    );
+}
+
+/// A queue that says `never`, or says nothing, has none of its requests
+/// put out: its request is handed no wait, and an arrival with the right
+/// waits on its ticket beside it. The queue under it says
+/// `before_first_byte`, so the document's check takes the right.
+#[test]
+fn a_request_of_a_queue_that_says_never_is_handed_no_wait() {
+    for never in [json!({}), json!({ "preemptible": "never" })] {
+        let load_limits = json!([{ "used": { "sent.requests": 1 }, "capacity_per_worker": 1 }]);
+        let document = holding(stock("round_robin"), 1, load_limits, 4);
+        let mut middle =
+            json!({ "priority": { "min": -50, "max": -11 }, "size": 4, "timeout_ms": 1000 });
+        if let Some(word) = never.get("preemptible") {
+            middle["preemptible"] = word.clone();
+        }
+        let queues = json!([
+            { "priority": { "min": -10, "max": -1 }, "size": 4, "timeout_ms": 1000, "can_preempt": true },
+            middle,
+            { "priority": { "max": -51 }, "size": 4, "timeout_ms": 1000, "preemptible": "before_first_byte" },
+        ]);
+        let engine = hosted(&queued(document, queues));
+        let members = PublishedList::new(pool(2));
+        let place = |priority: i32| {
+            let request = request(priority, 0, None, WorkerLists::Single(members.lent()));
+            engine.preemptible(|| engine.place(&request))
+        };
+        let (first, first_wait) = place(-20);
+        let (second, second_wait) = place(-20);
+        let placed = (first.expect("room"), second.expect("room"));
+        assert!(
+            first_wait.is_none() && second_wait.is_none(),
+            "{never}: nobody puts such a request out"
+        );
+        let (arrival, _) = place(-5);
+        assert!(
+            matches!(arrival.map(|_| ()), Err(Unplaced::Held(_))),
+            "{never}: the arrival waits"
+        );
+        assert_eq!(counted_out(engine), None, "{never}");
+        assert_eq!(held(engine), (vec![2.0], 2), "{never}: both stand");
+        drop(placed);
+    }
+}
+
+/// Under a queue that says `always` a request stays listed behind its
+/// first byte. An arrival with the right puts it out there, and it ends:
+/// its wait ends with the refusal, and no ticket is filed for it. The end
+/// of its placement hands its room to the arrival.
+#[tokio::test]
+async fn under_always_a_request_put_out_behind_its_first_byte_ends() {
+    let load_limits = json!([{ "used": { "sent.requests": 1 }, "capacity_per_worker": 1 }]);
+    let document = holding(stock("round_robin"), 1, load_limits, 4);
+    let engine = hosted(&reaching(document, "always"));
+    let members = PublishedList::new(pool(2));
+    let place = |priority: i32, ticket: Option<Ticket>| {
+        let request = request(priority, 0, ticket, WorkerLists::Single(members.lent()));
+        engine.preemptible(|| engine.place(&request))
+    };
+    let (first, first_wait) = place(-100, None);
+    let (second, second_wait) = place(-100, None);
+    let first_wait = first_wait.expect("a band under the queue is listed");
+    let second_wait = second_wait.expect("a band under the queue is listed");
+    assert!(first_wait.first_byte() && second_wait.first_byte());
+
+    let (arrival, _) = place(-5, None);
+    let Err(Unplaced::Held(ticket)) = arrival.map(|_| ()) else {
+        panic!("the load limit is full: the arrival takes a ticket");
+    };
+    assert!(
+        put_out(&first_wait).is_none(),
+        "the request placed first stands"
+    );
+    let cut = put_out(&second_wait).expect("put out behind its first byte");
+    assert!(
+        matches!(cut.refusal(), Some(Refusal::Preempted { .. })),
+        "it ends: {cut:?}"
+    );
+    assert!(second_wait.first_byte(), "its first byte went");
+    assert_eq!(waiting(engine), 1, "the arrival's ticket alone");
+    assert_eq!(counted_out(engine), Some(1));
+
+    drop(second);
+    drop(second_wait);
+    assert_eq!(engine.turn(ticket).await, Turn::Now);
+    let (placed, _) = place(-5, Some(ticket));
+    drop((first, first_wait, placed.expect("its turn came")));
+}
+
+/// Under a queue that says `always` a request that sent nothing goes
+/// ahead of one that sent a byte, whichever was placed last: it is put
+/// back, and the other streams on.
+#[test]
+fn under_always_a_request_that_sent_nothing_is_put_out_first() {
+    let load_limits = json!([{ "used": { "sent.requests": 1 }, "capacity_per_worker": 1 }]);
+    let document = holding(stock("round_robin"), 1, load_limits, 4);
+    let engine = hosted(&reaching(document, "always"));
+    let members = PublishedList::new(pool(2));
+    let place = |priority: i32| {
+        let request = request(priority, 0, None, WorkerLists::Single(members.lent()));
+        engine.preemptible(|| engine.place(&request))
+    };
+    let (first, first_wait) = place(-100);
+    let (second, second_wait) = place(-100);
+    let first_wait = first_wait.expect("a band under the queue is listed");
+    let second_wait = second_wait.expect("a band under the queue is listed");
+    assert!(second_wait.first_byte(), "the request placed last streams");
+
+    let (arrival, _) = place(-5);
+    assert!(matches!(arrival.map(|_| ()), Err(Unplaced::Held(_))));
+    assert!(put_out(&second_wait).is_none(), "the stream stands");
+    let back = put_out(&first_wait).expect("the request that sent nothing");
+    assert!(matches!(back, Unplaced::Held(_)), "put back: {back:?}");
+    assert!(!first_wait.first_byte(), "no byte of its answer may go");
+    drop((first, first_wait, second, second_wait));
 }
 
 /// One request put out hands one room on, once, at the end of its
@@ -212,7 +743,12 @@ fn a_pair_of_named_bands_is_told_at_zero() {
     let document = holding(stock("round_robin"), 1, load_limits, 4);
     let queues = json!([
         { "priority": { "min": 0, "max": 0 }, "size": 4, "timeout_ms": 1000, "can_preempt": true },
-        { "priority": { "max": -1 }, "size": 4, "timeout_ms": 1000 },
+        {
+            "priority": { "max": -1 },
+            "size": 4,
+            "timeout_ms": 1000,
+            "preemptible": "before_first_byte",
+        },
     ]);
     let engine = hosted(&queued(document, queues));
     let in_force = engine.in_force();
@@ -708,7 +1244,9 @@ fn the_end_of_a_request_put_out_restates_its_own_worker_and_no_other() {
     first.ended(Side::Single, end);
     assert_eq!(held(engine), (vec![2.0], 0), "an end restates nothing");
     // The request put out ends: its own worker is restated, and no other.
-    drop(second);
+    // Its host takes no ticket here: the drop of its wait gives the ticket
+    // of the put-back up, so no turn books the room that the upkeep frees.
+    drop((second, second_wait));
     let (placed, _) = place(-5, Some(ticket));
     let placed = placed.expect("the ticket's turn came in that call");
     assert_eq!(
@@ -722,7 +1260,7 @@ fn the_end_of_a_request_put_out_restates_its_own_worker_and_no_other() {
         (vec![1.0], 1),
         "the upkeep reads the ended send no more"
     );
-    drop((first, first_wait, second_wait, placed));
+    drop((first, first_wait, placed));
 }
 
 /// A picker that names every worker the filters keep, in the list's order,
@@ -1076,7 +1614,8 @@ fn sampled_now() -> Arc<LoadSnapshot> {
 /// placement. Elsewhere the round reads no sum.
 ///
 /// The round says each of its steps to `stood`, and each answer that held
-/// a request of it. Each such word wakes the two loops for a turn.
+/// a request of it. Each such word wakes the two loops, each for one turn
+/// at the most.
 fn a_victim_ends(
     engine: &'static InProcess,
     members: &PublishedList,
@@ -1294,8 +1833,9 @@ fn engine_holds(engine: &'static InProcess) -> String {
 /// rounds of a request put out and ended ([`a_victim_ends`]). The case
 /// fails by name where a thread does not end within a minute.
 ///
-/// Each loop takes one turn for each step of the rounds, and parks where
-/// none came ([`Stood::stepped`]). A lock of the engine goes to the thread
+/// Each loop takes one turn at the most for each step of the rounds, and
+/// parks where none came ([`Stood::stepped`]): the steps that come while
+/// it runs share its next turn. A lock of the engine goes to the thread
 /// that takes it first, not to the one that waited longest. Two loops that
 /// ran back to back could so keep the rounds' thread off a lock for as
 /// long as they ran. Loops that follow the rounds leave both locks free
@@ -1343,7 +1883,7 @@ fn a_report_the_upkeep_and_a_victims_end_at_once_all_end() {
                 let _its_end = its_end;
                 let mut seen = 0;
                 while !stop.load(Ordering::Relaxed) {
-                    // One telling for each step: no step, no turn.
+                    // One telling at the most for each step: no step, no turn.
                     if !stood.stepped(&mut seen) {
                         thread::park();
                         continue;
@@ -1364,7 +1904,8 @@ fn a_report_the_upkeep_and_a_victims_end_at_once_all_end() {
                 let _its_end = its_end;
                 let mut seen = 0;
                 while !stop.load(Ordering::Relaxed) {
-                    // One pass for each step, as the reports' loop tells.
+                    // One pass at the most for each step, as the reports' loop
+                    // tells.
                     if !stood.stepped(&mut seen) {
                         thread::park();
                         continue;

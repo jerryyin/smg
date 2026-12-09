@@ -33,11 +33,11 @@ use super::{
 use crate::{
     document::spec::{
         AdmissionLoadLimit, AdmissionMode, AdmissionQueue, AdmissionRateLimit, AdmissionScheduler,
-        BindingAdmission, BindingSpec, PolicySpec, QueueOrder, SpecError,
+        BindingAdmission, BindingSpec, PolicySpec, QueueOrder, QueuePreemptible, SpecError,
         MAX_ADMISSION_LOAD_LIMITS, MAX_ADMISSION_QUEUES,
     },
     engine::framework::{
-        admission::{put_out, Admitted, BandEntries, BandTerms, Hold, LoadLimitRule},
+        admission::{put_out, Admitted, BandEntries, BandTerms, Hold, LoadLimitRule, Reach},
         limits::Limit,
     },
     load::signals::SignalColumn,
@@ -263,15 +263,16 @@ pub(super) fn admitted_of(
 /// The hold keeps one size and one wait of its own, which a held band
 /// reads where no entry names it. A queue that says nothing more than
 /// those two gives no entry: it reserves nothing, does not age, is `fifo`,
-/// states no right to put a request out, its size is the cap and its wait
-/// is the hold's own, the longest among such queues. So a scheduler of one
-/// such queue is kept in the forms of a hold with no entry, and a ticket of
-/// its bands reads none. Every other queue gives one entry, with its own
-/// words.
+/// states no right to put a request out and lets none of its own be put
+/// out, its size is the cap and its wait is the hold's own, the longest
+/// among such queues. So a scheduler of one such queue is kept in the
+/// forms of a hold with no entry, and a ticket of its bands reads none.
+/// Every other queue gives one entry, with its own words.
 ///
 /// A queue's right to put a request out (`can_preempt`) acts where the
 /// admission holds: under `count-only` every request is placed, and nobody
-/// is put out.
+/// is put out. Each entry keeps how far a put-out reaches into its own
+/// requests (`preemptible`).
 ///
 /// The shape's check refused a scheduler that leaves a word with no
 /// default out: each such word is read here with one that holds nothing.
@@ -291,6 +292,7 @@ fn hold_of(scheduler: &AdmissionScheduler, share: f64) -> ((i32, i32), Hold) {
             && queue.order.unwrap_or_default() == QueueOrder::Fifo
             && queue.size == Some(queue_size)
             && !queue.can_preempt
+            && queue.preemptible == QueuePreemptible::Never
     };
     let waits = |queue: &AdmissionQueue| queue.timeout_ms;
     let own = queues.iter().filter(plain).filter_map(waits).max();
@@ -306,8 +308,13 @@ fn hold_of(scheduler: &AdmissionScheduler, share: f64) -> ((i32, i32), Hold) {
     let gives_entry = |queue: &&AdmissionQueue| !(plain(queue) && queue.timeout_ms == own);
     let enforce = scheduler.mode == AdmissionMode::Enforce;
     let entries = BandEntries::of(queues.iter().filter(gives_entry).map(entry));
+    let reach = |queue: &AdmissionQueue| match queue.preemptible {
+        QueuePreemptible::Never => Reach::Never,
+        QueuePreemptible::BeforeFirstByte => Reach::BeforeFirstByte,
+        QueuePreemptible::Always => Reach::Always,
+    };
     let rights = queues.iter().filter(gives_entry);
-    let rights = rights.map(|queue| queue.can_preempt && enforce);
+    let rights = rights.map(|queue| (queue.can_preempt && enforce, reach(queue)));
     let hold = Hold {
         enforce,
         share,
