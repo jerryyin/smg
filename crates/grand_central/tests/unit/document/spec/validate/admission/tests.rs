@@ -12,6 +12,7 @@ use crate::{
 };
 
 mod bands;
+mod refusal;
 
 /// The least admission as a document writes it: one load limit that counts
 /// sends, and a scheduler with the retry range and one queue of the bands
