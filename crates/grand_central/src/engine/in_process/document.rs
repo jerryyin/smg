@@ -374,17 +374,6 @@ pub(in crate::engine) struct InForce {
     /// admission on runs no instruction of a limit, and one whose
     /// admissions state none runs this test alone.
     pub(super) charges: bool,
-    /// Whether a limit of an admission of the document that is on states
-    /// the budget of an input kind
-    /// ([`Admitted::takes_estimates`](crate::engine::framework::admission::Admitted::takes_estimates)),
-    /// read once, here. A made single request of a host's own process is
-    /// then charged by the estimate of its cached part, inside its
-    /// decision ([`super::admitted::charge_looking`]). The road that keeps
-    /// the word of a charge reads it, once ([`super::signals::decide`]):
-    /// a document whose limits state no input kind pays that test and
-    /// nothing else, and one that states no limit of tokens tests it
-    /// nowhere.
-    pub(super) limits_estimate: bool,
     /// Whether a load limit of an admission of the document that is on
     /// reads the tokens left to prefill
     /// ([`Admitted::sized`](crate::engine::framework::admission::Admitted::sized)),
@@ -853,7 +842,6 @@ impl InForce {
             any_second,
             admits,
             charges,
-            limits_estimate: on.is_some_and(|on| on.takes_estimates()),
             sizes,
             sizes_encode,
             load_limits_encoders,

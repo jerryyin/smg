@@ -10,11 +10,11 @@
 //! it this build lacks where it builds the load limits
 //! ([`admitted_of`](super::load_limits::admitted_of)). A build without that
 //! engine runs none: one that is on is refused there by name, behind every
-//! check of shape. That engine counts a limit of one that is on, in every
-//! host that runs it. Without it the limit is refused at its `rate_limits`.
-//! Every build refuses a limit in `enforce` whose amount times `share` is
-//! under 1, at its `mode`, and seconds of burst outside 1 to 60, at that
-//! word.
+//! check of shape. That engine runs a rate limit of one that is on, in
+//! every host that runs it. Without it the limit is refused at its
+//! `rate_limits`. Every build refuses a rate limit one of whose amounts
+//! times `share` is under 1, at that amount, and seconds of burst outside 1
+//! to 60, at that word.
 
 use std::{collections::BTreeMap, fmt};
 
@@ -24,10 +24,10 @@ use super::{
 };
 use crate::{
     document::spec::{
-        Admission, AdmissionLoadLimit, AdmissionMode, AdmissionQueue, AdmissionRateLimit,
-        AdmissionScheduler, BindingAdmission, BindingSpec, Bounds, Capacity, PlanName, PolicySpec,
-        ProfileSpec, QueueOrder, RateLimitBy, SpecError, Written, COST_PARAMETER_LIMIT,
-        MAX_ADMISSIONS, MAX_ADMISSION_LIMITS, MAX_ADMISSION_LOAD_LIMITS, MAX_ADMISSION_QUEUES,
+        Admission, AdmissionLoadLimit, AdmissionQueue, AdmissionRateLimit, AdmissionScheduler,
+        BindingAdmission, BindingSpec, Bounds, Capacity, PlanName, PolicySpec, ProfileSpec,
+        QueueOrder, SpecError, Written, COST_PARAMETER_LIMIT, EVERY_OTHER_TENANT, MAX_ADMISSIONS,
+        MAX_ADMISSION_LIMITS, MAX_ADMISSION_LOAD_LIMITS, MAX_ADMISSION_QUEUES,
         MAX_ADMISSION_WAIT_MS, SIDES,
     },
     engine::framework::{Binding, OfOneModel, RequestMatch},
@@ -70,16 +70,12 @@ const UNCACHED_ELSEWHERE: &str =
 /// limit.
 const LIMIT_ON: &str = "a rate limit of an admission that a binding names";
 
-/// What no build runs: a limit in `enforce` with an amount that the
-/// admission's `share` brings under 1. Its budget in this host holds less
-/// than one request, or than one token: a request has room there on a
-/// full counter alone, and each one behind it waits more than a minute of
-/// refill.
-const ENFORCED_UNDER_ONE: &str = "a rate limit in `enforce` whose amount times `share` is under 1";
-
-/// What this build lacks under a host that states no request's tenant: a
-/// limit by tenant would count nobody there.
-const BY_TENANT_WITH_NO_TENANT: &str = "a rate limit by tenant, under a host that states no tenant";
+/// What no build runs: a rate limit with an amount that the admission's
+/// `share` brings under 1, the limit's own or a named tenant's. Its budget
+/// in this host holds less than one request, or than one token: a request
+/// has room there on a full counter alone, and each one behind it waits
+/// more than a minute of refill.
+const AMOUNT_UNDER_ONE: &str = "a rate limit's amount that times `share` is under 1";
 
 /// What this build lacks under a host that states no request's tenant: an
 /// order by tenant would find every ticket in the one line there.
@@ -161,9 +157,15 @@ const LIMIT_AMOUNT: &str = "a whole number from 1 to 4294967295";
 /// What a limit's seconds of burst are held to.
 const LIMIT_BURST: &str = "a whole number of seconds from 1 to 60";
 
-/// What a limit is held to: one of its five amounts is written.
+/// What a limit is held to, and a tenant's entry under it: one of its
+/// three amounts is written.
 const NO_AMOUNT: &str =
-    "a rate limit that states `requests_per_minute`, `tokens_per_minute` or a kind's `_tokens_per_minute`";
+    "one amount at least: `requests_per_minute`, `tokens_per_minute` or `output_tokens_per_minute`";
+
+/// What the id of a tenant's entry under a limit is held to: the
+/// document's `tenants` lists it by that id. The key `*` names no tenant:
+/// every tenant that the limit does not name has the limit's own amounts.
+const LISTED_TENANT: &str = "the id of a tenant that the document's `tenants` lists, and not `*`";
 
 /// The one word two bindings of one plan state apart: each names another
 /// admission. Two names would keep two orders over one pool.
@@ -243,11 +245,12 @@ pub(super) struct Host {
 /// Checks the admissions `spec` lists: their count, each name, which is
 /// written as a signal's, and each field by its path. `signals` are the
 /// document's, resolved. An admission that is on is noted in `deferred`
-/// by what `host` says, then by a limit in `enforce` whose budget is under
-/// one request or one token, then by a limit where the build counts none,
+/// by what `host` says, then by a rate limit with a budget under one
+/// request or one token, then by a rate limit where the build runs none,
 /// and last by the lack of a build without the engine over worker lists.
-/// No host is refused a kind's budget: one that counts a limit trues up
-/// each request at its end, which corrects each kind.
+/// No host is refused a rate limit for its tenants: under a host that
+/// states no request's tenant every request counts under the one budget
+/// of the requests that state none.
 pub(super) fn check_admissions(
     spec: &PolicySpec,
     signals: &[SignalColumn],
@@ -293,36 +296,22 @@ pub(super) fn check_admissions(
         if admission.holds() && !host.holds_requests {
             deferred.note(at.sub("scheduler").field("mode"), ENFORCE_WITH_NO_HOLD);
         }
-        let unstated =
-            |limit: &AdmissionRateLimit| !host.states_tenants && limit.by == RateLimitBy::Tenant;
-        if let Some(index) = admission.rate_limits.iter().position(unstated) {
-            let path = format!("{}.rate_limits[{index}].by", at.0);
-            deferred.note(path, BY_TENANT_WITH_NO_TENANT);
-        }
-        // The same rule for a queue's order by tenant: the first queue of
-        // the list that says it.
+        // A queue's order by tenant under a host that states no request's
+        // tenant: the first queue of the list that says it.
         let fair = |queue: &AdmissionQueue| queue.order == Some(QueueOrder::TenantFair);
         let mut queues = admission.scheduler.iter().flat_map(|held| &held.queues);
         if let Some(index) = queues.position(fair).filter(|_| !host.states_tenants) {
             let path = format!("{}.scheduler.queues[{index}].order", at.0);
             deferred.note(path, TENANT_FAIR_WITH_NO_TENANT);
         }
-        // A limit in `enforce` refuses the request it has no room for. One
-        // whose budget in this host is under one request, or under one
-        // token, has room for a request on a full counter alone, and keeps
-        // each one behind it out for more than a minute of refill: the
-        // spec stays refused.
-        let under_one = |amount: Option<u32>| {
-            amount.is_some_and(|amount| f64::from(amount) * admission.share < 1.0)
-        };
-        let starved = |limit: &AdmissionRateLimit| {
-            let amounts = limit.amounts();
-            limit.mode == AdmissionMode::Enforce
-                && amounts.iter().any(|(_, amount)| under_one(*amount))
-        };
-        if let Some(index) = admission.rate_limits.iter().position(starved) {
-            let path = format!("{}.rate_limits[{index}].mode", at.0);
-            deferred.note(path, ENFORCED_UNDER_ONE);
+        // A rate limit refuses the request it has no room for. A budget
+        // that is under one request in this host, or under one token, has
+        // room for a request on a full counter alone, and keeps each one
+        // behind it out for more than a minute of refill: the spec stays
+        // refused, at the first such amount of the admission's limits, a
+        // limit's own ahead of its tenants'.
+        if let Some(path) = amount_under_one(admission, &at) {
+            deferred.note(path, AMOUNT_UNDER_ONE);
         }
         if !admission.rate_limits.is_empty() && cfg!(not(feature = "in-process")) {
             deferred.note(at.field("rate_limits"), LIMIT_ON);
@@ -379,7 +368,7 @@ fn check_admission(
     if !(admission.share > 0.0 && admission.share <= 1.0) {
         return Err(at.bad("share", admission.share, "a number above 0, at most 1"));
     }
-    check_limits(&admission.rate_limits, at)?;
+    check_limits(&admission.rate_limits, spec, at)?;
     if named && load_limits == 0 && admission.rate_limits.is_empty() {
         return Err(SpecError::BadField {
             path: at.0.clone(),
@@ -447,33 +436,76 @@ fn written<T: fmt::Display>(range: &Bounds<T>) -> String {
 
 /// An admission's limits under `at`: four at the most, each with an amount,
 /// each amount a whole number from 1, and its seconds of burst from 1 to
-/// 60.
-fn check_limits(limits: &[AdmissionRateLimit], at: &At) -> Result<(), SpecError> {
+/// 60. A tenant's entry under a limit states an amount too, each a whole
+/// number from 1, under the id of a tenant that `spec` lists.
+fn check_limits(
+    limits: &[AdmissionRateLimit],
+    spec: &PolicySpec,
+    at: &At,
+) -> Result<(), SpecError> {
     if limits.len() > MAX_ADMISSION_LIMITS {
         let written = format!("{} rate limits", limits.len());
         return Err(at.bad("rate_limits", written, "a list of at most 4 rate limits"));
     }
     for (index, limit) in limits.iter().enumerate() {
         let at = At::new(format!("{}.rate_limits[{index}]", at.0));
-        let amounts = limit.amounts();
-        if amounts.iter().all(|(_, amount)| amount.is_none()) {
-            return Err(SpecError::BadField {
-                path: at.0,
-                value: "no amount".to_owned(),
-                reason: NO_AMOUNT,
-            });
-        }
-        for (name, amount) in amounts {
-            if amount == Some(0) {
-                return Err(at.bad(name, 0, LIMIT_AMOUNT));
-            }
-        }
+        check_amounts(limit.amounts(), &at)?;
         let seconds = limit.burst_s;
         if !(1..=AdmissionRateLimit::MOST_BURST_SECONDS).contains(&seconds) {
             return Err(at.bad(AdmissionRateLimit::BURST_SECONDS, seconds, LIMIT_BURST));
         }
+        for (id, own) in &limit.tenants {
+            if id == EVERY_OTHER_TENANT || !spec.tenants.contains_key(id) {
+                return Err(at.bad("tenants", id, LISTED_TENANT));
+            }
+            check_amounts(own.amounts(), &at.sub("tenants").sub(id))?;
+        }
     }
     Ok(())
+}
+
+/// The three amounts of a limit, or of a tenant's entry under one, by
+/// their names under `at`: one is written, and each that is written is a
+/// whole number from 1.
+fn check_amounts(amounts: [(&'static str, Option<u32>); 3], at: &At) -> Result<(), SpecError> {
+    if amounts.iter().all(|(_, amount)| amount.is_none()) {
+        return Err(SpecError::BadField {
+            path: at.0.clone(),
+            value: "no amount".to_owned(),
+            reason: NO_AMOUNT,
+        });
+    }
+    for (name, amount) in amounts {
+        if amount == Some(0) {
+            return Err(at.bad(name, 0, LIMIT_AMOUNT));
+        }
+    }
+    Ok(())
+}
+
+/// The path of the first amount of `admission`'s rate limits, under `at`,
+/// that the admission's `share` brings under 1: a limit's own amounts
+/// ahead of its tenants', in the order each is written.
+fn amount_under_one(admission: &Admission, at: &At) -> Option<String> {
+    let under_one = |amounts: [(&'static str, Option<u32>); 3]| {
+        let under = |amount: u32| f64::from(amount) * admission.share < 1.0;
+        let mut written = amounts.into_iter();
+        written.find_map(|(name, amount)| amount.filter(|amount| under(*amount)).map(|_| name))
+    };
+    admission
+        .rate_limits
+        .iter()
+        .enumerate()
+        .find_map(|(index, limit)| {
+            let at = format!("{}.rate_limits[{index}]", at.0);
+            if let Some(name) = under_one(limit.amounts()) {
+                return Some(format!("{at}.{name}"));
+            }
+            limit.tenants.iter().find_map(|(id, own)| {
+                let name = under_one(own.amounts())?;
+                Some(format!("{at}.tenants.{id}.{name}"))
+            })
+        })
 }
 
 /// The words of the hold in an admission with a load limit: its load
