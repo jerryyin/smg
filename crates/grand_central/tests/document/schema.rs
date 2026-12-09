@@ -448,7 +448,13 @@ fn the_schema_names_every_section_and_refuses_unknown_properties() {
     assert_eq!(defs["AdmissionScheduler"].get("required"), None);
     assert_eq!(defs["AdmissionQueue"].get("required"), None);
     assert_eq!(defs["AdmissionRateLimit"].get("required"), None);
-    assert_eq!(field("Admission", "load_limits")["maxItems"], 4);
+    // The load limits are a map from a role to its list: a role that is
+    // written lists one load limit at least, and four at the most.
+    let load_limits = field("Admission", "load_limits");
+    let roles = serde_json::json!(["single", "prefill", "decode", "encode"]);
+    assert_eq!(load_limits["propertyNames"]["enum"], roles);
+    assert_eq!(load_limits["additionalProperties"]["minItems"], 1);
+    assert_eq!(load_limits["additionalProperties"]["maxItems"], 4);
     assert_eq!(field("Admission", "rate_limits")["maxItems"], 4);
     assert_eq!(
         field("AdmissionRateLimit", "requests_per_minute")["minimum"],
@@ -481,17 +487,16 @@ fn the_schema_names_every_section_and_refuses_unknown_properties() {
     for word in left {
         assert_eq!(field("Admission", word)["type"], "null", "{word}");
     }
-    assert_eq!(field("AdmissionLoadLimit", "capacity")["type"], "null");
     assert_eq!(field("Admission", "share")["exclusiveMinimum"], 0);
     assert_eq!(field("Admission", "share")["maximum"], 1);
-    assert_eq!(field("AdmissionLoadLimit", "used")["minProperties"], 1);
-    assert_eq!(field("AdmissionLoadLimit", "headroom")["minimum"], 0);
-    assert_eq!(
-        field("AdmissionLoadLimit", "headroom")["exclusiveMaximum"],
-        1
-    );
-    assert_eq!(field("AdmissionLoadLimit", "reopen")["exclusiveMinimum"], 0);
-    assert_eq!(field("AdmissionLoadLimit", "reopen")["maximum"], 1);
+    assert_eq!(field("AdmissionLoadLimit", "metrics")["minItems"], 1);
+    assert_eq!(field("LoadLimitMetric", "multiplier")["not"]["const"], 0);
+    let headroom = field("AdmissionLoadLimit", "headroom_percent");
+    assert_eq!(headroom["minimum"], 0);
+    assert_eq!(headroom["exclusiveMaximum"], 100);
+    let reopen = field("AdmissionLoadLimit", "reopen_at_percent");
+    assert_eq!(reopen["exclusiveMinimum"], 0);
+    assert_eq!(reopen["maximum"], 100);
     // A binding names an admission, or writes the block v1 reserved.
     let forms = defs["BindingAdmission"]["anyOf"].as_array();
     let forms = forms.expect("the two forms");

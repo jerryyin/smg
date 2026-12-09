@@ -1,5 +1,5 @@
 //! The cases of a load limit that names a signal, in its sum or as its
-//! capacity: where a worker's named values come from, which workers such
+//! limit: where a worker's named values come from, which workers such
 //! a load limit counts, and when a value ends.
 
 use smg_worker::worker::NamedValue;
@@ -23,8 +23,8 @@ fn columns() -> [SignalColumn; 3] {
     ]
 }
 
-/// A load limit of the plan's one pool over `terms` and the signal `held` at
-/// the coefficient `held`, where one is given. Each worker holds `bound`,
+/// A load limit of the plan's one role over `terms` and the signal `held` at
+/// the multiplier `held`, where one is given. Each worker holds `bound`,
 /// times what it states as `room` where `scaled`.
 fn reading(
     terms: &[(CostTerm, f64)],
@@ -81,14 +81,14 @@ fn told(room: &Room) -> Vec<(f64, f64, u32)> {
     load_limits
 }
 
-/// A load limit sums a signal's term by its coefficient beside the fields of a
-/// report. A load limit whose capacity is a signal holds for each worker what
+/// A load limit sums a signal metric times its multiplier beside the fields of
+/// a report. With a signal as its limit, it holds for each worker what
 /// that worker states, less the headroom. A report restates its own
 /// worker's part in both. A load limit that its workers' values cross clears at
 /// its reopen mark by the values that land, as any load limit does.
 #[test]
 fn a_load_limit_sums_a_signals_term_and_scales_its_bound_by_a_signals_capacity() {
-    // The sum alone, the capacity alone under a headroom of a quarter, and
+    // The sum alone, the limit alone with 25 percent headroom, and
     // both in one load limit.
     let rules = vec![
         reading(&[(QUEUED, 1.0)], Some(0.5), 100.0, false),
@@ -191,8 +191,8 @@ fn a_load_limit_that_names_a_signal_counts_a_worker_under_a_fresh_value_alone() 
     );
 }
 
-/// A load limit whose capacity is a signal, over two workers of which the
-/// second states `none` as its `room`: a value that states no capacity.
+/// A load limit with a signal as its limit, over two workers of which the
+/// second states `none` as its `room`: a value that gives no positive limit.
 /// That worker is in neither sum, as `has-room` gives such a row no room.
 /// Once the first worker states the same, the load limit counts nobody and
 /// has no room.
@@ -207,7 +207,7 @@ fn counts_no_worker_whose_capacity_reads(none: f64) {
     assert_eq!(
         told(&room),
         [(1.0, 4.0, 1)],
-        "{none}: the worker that states a capacity"
+        "{none}: the worker that states a positive limit"
     );
     assert_eq!(
         judge(&room.load_limits, &request(-100)),
@@ -219,7 +219,7 @@ fn counts_no_worker_whose_capacity_reads(none: f64) {
     assert_eq!(
         told(&room),
         [(0.0, 0.0, 0)],
-        "{none}: nobody states a capacity"
+        "{none}: nobody states a positive limit"
     );
     assert_eq!(
         judge(&room.load_limits, &request(-100)),

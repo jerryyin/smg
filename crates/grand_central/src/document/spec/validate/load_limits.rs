@@ -3,9 +3,9 @@
 //!
 //! An admission under `count-only` judges each request of a band it holds
 //! and counts what it would hold. It holds no request. Its load limits are the
-//! document's: each load limit's sum by the names of `has-room`, its capacity
-//! less the headroom, its reopen mark, the pool of its side and that
-//! side's count of sends.
+//! document's: each load limit's metrics by the names of `has-room`, its limit
+//! less the headroom, its reopen mark, the pool of its role and that
+//! role's count of sends.
 //!
 //! An admission under `enforce` holds requests, under a host that says it
 //! holds them: the engine keeps the words of its hold beside its load limits
@@ -14,7 +14,7 @@
 //! What this build does not run is noted by its path, behind the checks
 //! of the admissions' shape and of what they ask of a host
 //! ([`check_admissions`](super::admission::check_admissions)): a load limit of
-//! the `encode` pool whose sum names a `sent.` term, and an admission
+//! the `encode` role that names a `sent.` metric, and an admission
 //! whose bindings keep two counts of sends on one side.
 //!
 //! An admission's limits are built here too, each with its budget by the
@@ -45,11 +45,11 @@ use crate::{
     tracking::dispatch_credit::{DispatchCredit, SentSettings},
 };
 
-/// What this build lacks under a load limit of the `encode` side whose sum
-/// names a `sent.` term: no count takes an encoder's send. A load limit of the
+/// What this build lacks under a load limit of the `encode` role that names
+/// a `sent.` metric: no count takes an encoder's send. A load limit of the
 /// encoders reads what they report, and only gates.
 const ENCODE_LOAD_LIMIT_COUNTS_SENDS: &str =
-    "an admission that a binding names, whose load limit of the `encode` pool names a `sent.` term";
+    "an admission that a binding names, whose load limit of the `encode` role names a `sent.` metric";
 
 /// What this build lacks where two bindings of one admission keep two
 /// counts of sends on one side: an admission's load limit reads one count.
@@ -76,9 +76,9 @@ fn names(binding: &BindingSpec, name: &str) -> bool {
 /// them, and one that states rate limits with those: an admission of both is
 /// both. `signals` are the document's, resolved.
 /// `sent` hands out the count of sends under a profile's two settings: a
-/// load limit with a `sent.` term makes the profiles of its side keep that
+/// load limit with a `sent.` metric makes the profiles of its role keep that
 /// count, as a `least-cost` with such a term does. A load limit that names a
-/// signal, in its sum or as its capacity, has the engine keep the
+/// signal, among its metrics or as its limit, has the engine keep the
 /// document's signals ([`Admitted::name_signals`]).
 /// `reads_share` is the host's word of an admission's `share`: for a
 /// host that reads none each hold is built at the whole share, and each
@@ -87,8 +87,8 @@ fn names(binding: &BindingSpec, name: &str) -> bool {
 ///
 /// # Errors
 ///
-/// A name of a load limit's sum that reads neither a field of this build nor a
-/// signal the document declares, and a capacity that is neither a finite
+/// A name of a load limit's metrics that reads neither a field of this build
+/// nor a signal the document declares, and a limit that is neither a finite
 /// number above zero nor such a signal.
 pub(super) fn admitted_of(
     spec: &PolicySpec,
@@ -120,35 +120,40 @@ pub(super) fn admitted_of(
                 deferred.note(path(), SECOND_TALLY);
             }
         }
-        let mut rules = Vec::with_capacity(admission.load_limits.len());
-        for (index, load_limit) in admission.load_limits.iter().enumerate() {
-            let at = At::new(format!("{}.load_limits[{index}]", at.0));
-            let mut terms = Vec::with_capacity(load_limit.used.len());
+        let listed = admission.load_limits.values().map(Vec::len).sum();
+        let mut rules = Vec::with_capacity(listed);
+        for (side, index, load_limit) in admission.load_limits_listed() {
+            let at = At::new(format!("{}.load_limits.{side}[{index}]", at.0));
+            let mut terms = Vec::with_capacity(load_limit.metrics.len());
             let mut signal_terms = Vec::new();
-            // The coefficient of the load limit's own term, which the names'
+            // The multiplier of the load limit's own metric, which the names'
             // one resolver does not know: the shape's check took the name
             // for this load limit, or refused it.
             let mut uncached = 0.0;
-            for (written, &coefficient) in &load_limit.used {
+            for (place, metric) in load_limit.metrics.iter().enumerate() {
+                let (written, multiplier) = (metric.name.as_str(), metric.multiplier);
                 if written == AdmissionLoadLimit::UNCACHED_TOKENS {
-                    uncached = coefficient;
+                    uncached = multiplier;
                     continue;
                 }
-                match named_term(signals, &at, "used", written)? {
-                    Named::Field(term) => terms.push((term, coefficient)),
-                    Named::Signal(signal) => signal_terms.push((signal, coefficient)),
+                let at = At::new(format!("{}.metrics[{place}]", at.0));
+                match named_term(signals, &at, "name", written)? {
+                    Named::Field(term) => terms.push((term, multiplier)),
+                    Named::Signal(signal) => signal_terms.push((written, signal, multiplier)),
                 }
             }
-            // The shape's check refused a load limit that leaves its
-            // capacity out. Under a signal the capacity is one: each
-            // worker's value scales the load limit's bound.
-            let capacity = load_limit.capacity_per_worker.as_ref();
-            let capacity =
-                capacity.ok_or_else(|| at.bad("capacity_per_worker", UNSET, NO_CAPACITY))?;
-            let (capacity, by_signal) =
-                super::profile::capacity_of(capacity, signals, &at, "capacity_per_worker")?;
+            // The signals add up in the order of their names, as the map of
+            // `has-room` hands them, whatever order the list writes. The
+            // same terms added in another order can end a step apart, on
+            // the other side of a ceiling.
+            signal_terms.sort_unstable_by_key(|&(written, ..)| written);
+            // The shape's check refused a load limit that leaves its limit
+            // out. Under a signal the limit is one: each worker's value
+            // scales the load limit's bound.
+            let limit = load_limit.limit.as_ref();
+            let limit = limit.ok_or_else(|| at.bad("limit", UNSET, NO_CAPACITY))?;
+            let (capacity, by_signal) = super::profile::capacity_of(limit, signals, &at, "limit")?;
             reads |= !signal_terms.is_empty() || by_signal.is_some();
-            let side = load_limit.pool.as_deref().unwrap_or("single");
             // A decode worker prefills nothing: a request is sized whole on
             // a load limit of the decodes, and a decode's send counts whole.
             // The load limit's own term reads the side's whole tokens there,
@@ -166,7 +171,7 @@ pub(super) fn admitted_of(
             }
             let counts = terms.iter().any(|(term, _)| term.reads_sent());
             if side == "encode" && counts {
-                deferred.note(at.field("used"), ENCODE_LOAD_LIMIT_COUNTS_SENDS);
+                deferred.note(at.field("metrics"), ENCODE_LOAD_LIMIT_COUNTS_SENDS);
                 continue;
             }
             // The side's count of sends, under the two settings of the
@@ -204,13 +209,19 @@ pub(super) fn admitted_of(
                 pool,
                 loads: terms.iter().any(|(term, _)| term.reads_load()),
                 terms: Coefficients::of(&terms),
-                bound: (1.0 - load_limit.headroom) * capacity,
-                reopen: load_limit.reopen,
+                // The engine keeps both percents as shares, each one step to
+                // its open side: no share that the same digits write leaves
+                // a worker more room or clears a load limit earlier.
+                bound: (1.0 - headroom_share(load_limit.headroom_percent)) * capacity,
+                reopen: reopen_share(load_limit.reopen_at_percent),
                 untold: beside.map(|count| admitted.untold_count(pool, count)),
                 sent: tally,
                 uncached,
                 left,
-                signals: signal_terms.into(),
+                signals: signal_terms
+                    .into_iter()
+                    .map(|(_, signal, multiplier)| (signal, multiplier))
+                    .collect(),
                 capacity: by_signal,
             });
         }
@@ -250,6 +261,38 @@ pub(super) fn admitted_of(
         admitted.name_signals(signals);
     }
     Ok(any.then_some(admitted))
+}
+
+/// The share of a reopen percent that the engine keeps: the percent's
+/// quotient by 100, one number up, and 1 at the most. A crossed load limit
+/// clears at this share times its ceiling, and a share that stands a step
+/// low holds a whole mark under itself: 0.29 times 100 is a step under 29,
+/// where a load limit would clear at 28.
+///
+/// No share that the same digits write stands over this one. Such a share
+/// is the number nearest to its text; the percent is the number nearest to
+/// that text's hundredfold; the quotient is the number nearest to the
+/// percent's hundredth. In steps of the share the three roundings move it
+/// by 0.5, 0.64 and 0.5 at the most: under two steps together, so the share
+/// stands one step over the quotient at the most.
+///
+/// A load limit so never clears later than under such a share. It can
+/// clear one request earlier, and only where that share's mark stood a
+/// step under a whole number.
+fn reopen_share(percent: f64) -> f64 {
+    (percent / 100.0).next_up().min(1.0)
+}
+
+/// The share of a headroom percent that the engine keeps: the percent's
+/// quotient by 100, one number down, and 0 at the least. It mirrors
+/// [`reopen_share`]: no share that the same digits write stands under this
+/// one, so a worker's ceiling never stands under that share's. A worker
+/// can take one request more, and only where that ceiling stood a step
+/// under a whole number: a limit of 90 less 30 percent is 63, where the
+/// share 0.3 left a step under 63. A headroom of 0 stays 0, and the whole
+/// limit stands.
+fn headroom_share(percent: f64) -> f64 {
+    (percent / 100.0).next_down().max(0.0)
 }
 
 /// What the engine keeps of the scheduler of an admission's hold: the

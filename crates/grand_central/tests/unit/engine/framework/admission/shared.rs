@@ -91,8 +91,8 @@ fn a_restate_states_the_hosts_own_sends_beside_what_its_workers_hold() {
     );
 }
 
-/// The third word holds every `sent.` term of the use: a send's request
-/// and its tokens, each by its coefficient, and the send of a pick that
+/// The third word holds every `sent.` metric of the use: a send's request
+/// and its tokens, each by its multiplier, and the send of a pick that
 /// a sessions rule keeps from the profile, which the admissions' own
 /// count takes. One request and 300 tokens of the side's count, one
 /// request and 100 tokens of the admissions' own: 2 and half of 400.
@@ -123,7 +123,7 @@ fn the_third_word_holds_each_sent_term_and_the_admissions_own_count() {
     assert_eq!(
         room.load_limits.sums[0].whole_and_sent(),
         (202.0, 1000.0, 202.0),
-        "each term of both counts is the host's own"
+        "each metric of both counts is the host's own"
     );
 }
 

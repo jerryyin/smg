@@ -82,7 +82,7 @@ impl Admitted {
     }
 }
 
-/// A load limit of the plan's one pool over `terms`, each worker holding
+/// A load limit of the plan's one role over `terms`, each worker holding
 /// `capacity`.
 fn load_limit(
     terms: &[(CostTerm, f64)],
@@ -303,7 +303,7 @@ fn a_load_limit_sums_its_pool_and_a_report_restates_its_own_workers_part() {
     assert_eq!(
         room.first(),
         (3.0, 8.0, 2),
-        "the pool's sum, and two capacities"
+        "the pool's sum, and two workers' limits"
     );
     // The second worker's report is the one it was told: its part stands
     // though the snapshot states another depth under the same sample.
@@ -637,7 +637,7 @@ fn ranked(url: &str, rank: Option<usize>, ranks: Option<usize>) -> Arc<dyn Worke
 
 /// A worker object is known by its address and its first rank, as a count
 /// of sends names its rows. Two objects of one address, a rank each, are
-/// two members of a pool: each brings its capacity, and a send to either
+/// two members of a pool: each brings its limit, and a send to either
 /// rank stays counted behind a restate. An object that stands for several
 /// ranks is one member, whichever of its ranks a send names.
 #[test]
@@ -1078,7 +1078,7 @@ fn a_judgment_inside_a_removal_reads_the_sums_that_stood() {
     );
 }
 
-/// A worker that leaves its pool takes its part and its capacity out of the
+/// A worker that leaves its pool takes its part and its limit out of the
 /// sums first, and its sends since its last restate out of the pool's sum
 /// behind them. A request judged between the two reads those sends still,
 /// under the ceiling that counts the worker no more. The other order would
@@ -1378,7 +1378,7 @@ fn a_request_that_finds_a_load_limit_at_its_ceiling_does_not_fit_it() {
         judge(&room.load_limits, &request(-100)),
         Some(Judged::Passed)
     );
-    // The worker's part reaches its capacity, as its restate writes it,
+    // The worker's part reaches its limit, as its restate writes it,
     // and no pass has set the latch yet.
     room.load_limits.sums[0].restated(&mut Some((1.0, 4.0, 0.0)), Some((4.0, 4.0, 0.0)));
     assert_eq!(
@@ -1462,7 +1462,7 @@ fn a_request_that_finds_a_load_limit_at_its_ceiling_books_nothing() {
     let part = Part::of(&request(-100));
     assert!(room.load_limits.book(part, FIRST), "under its ceiling");
     room.load_limits.unbook(part, FIRST);
-    // The worker's part reaches its capacity, as its restate writes it,
+    // The worker's part reaches its limit, as its restate writes it,
     // and no pass has set the latch yet.
     room.load_limits.sums[0].restated(&mut Some((1.0, 4.0, 0.0)), Some((4.0, 4.0, 0.0)));
     assert_eq!(

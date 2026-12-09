@@ -68,7 +68,7 @@ A binding that names the admission switches both on.
 The spec writes only the words that it needs: [Admissions](policy-spec.md#admissions) shows the block with every word.
 
 An older spec may write words that left this block: it is refused at the first of them, one word at a time.
-[The field reference](spec-field-reference.md#the-eight-words-of-the-old-layout) says where each went.
+[The field reference](spec-field-reference.md#the-seven-words-of-the-old-layout) says where each went.
 An admission was on then only where it wrote `enabled: true`, and is on now wherever a binding names it.
 So an admission of rate limits that was off then counts now, and refuses where a limit's `mode` is `enforce`.
 To keep one off, take its name out of each binding: a spec that left `enabled` out meets no refusal for it.

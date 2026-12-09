@@ -42,7 +42,7 @@ const DIGESTS: &[(&str, &str)] = &[
     // admissions that no binding names: both are off.
     (
         "pair-and-single-admissions.yaml",
-        "sha256:ae28e422b157e8a4d075f39e6779129756e6664421ddded3226f670580bfdd20",
+        "sha256:5f49de9588f284e7b450fd7969e1e4bea95a2ef709bc982a0b4f3a5f68cf6dcc",
     ),
 ];
 

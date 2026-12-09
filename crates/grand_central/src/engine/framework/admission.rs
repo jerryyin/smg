@@ -472,7 +472,8 @@ pub(crate) struct LoadLimitRule {
     /// no count takes an encoder's send, so its sum names no `sent.` term,
     /// no request books on it, and it reads what its workers report.
     pub(crate) pool: usize,
-    /// The coefficients of `used`, as `has-room` holds them.
+    /// The multipliers of the load limit's metrics, kept as `has-room`
+    /// keeps its coefficients.
     pub(crate) terms: Coefficients,
     /// Whether a term reads a load report. Such a load limit counts a worker
     /// under a fresh report alone.
@@ -502,9 +503,10 @@ pub(crate) struct LoadLimitRule {
     /// ([`Self::untold`]): no profile's stage named what such a send's
     /// worker holds.
     pub(crate) left: Option<Arc<DispatchCredit>>,
-    /// The signals the sum names, each with its coefficient, as the rule
-    /// of `has-room` holds them. Such a load limit counts a worker under a
-    /// fresh value of each alone.
+    /// The signals the sum names, each with its coefficient, in the order
+    /// of their names, as the rule of `has-room` holds them: the sum adds
+    /// them in that order. Such a load limit counts a worker under a fresh
+    /// value of each alone.
     pub(crate) signals: Box<[SignalTerm]>,
     /// The capacity's signal, where the load limit names one. `bound` is then
     /// one less the headroom, and a worker's value scales it.
@@ -618,8 +620,8 @@ impl LoadLimitRule {
         Some((used, self.bound, sends))
     }
 
-    /// [`Self::part`] of a load limit that names a signal, in its sum or as its
-    /// capacity: `used` closed by the signals' terms, the worker's bound,
+    /// [`Self::part`] of a load limit that names a signal, among its metrics or
+    /// as its limit: `used` closed by the signals' terms, the worker's bound,
     /// and the host's own sends in `used`, which no signal moves. `None`
     /// where a signal the load limit names holds no fresh value
     /// among `cells`. Fresh is the signal's own maximum age, counted from
@@ -3085,13 +3087,15 @@ pub struct AdmissionLoadLimitUse<'a> {
     /// The admission's name in its document.
     pub admission: &'a str,
     pub model: &'a str,
-    /// The load limit's place in the admission's list, from zero.
+    /// The load limit's place among the admission's load limits, from
+    /// zero: the roles in the order `single`, `prefill`, `decode`, `encode`,
+    /// and each role's load limits as its list writes them.
     pub load_limit: usize,
     /// What the load limit's workers hold. At `ceiling` the load limit is
     /// crossed. A load limit of the encoders whose pool holds no list with
     /// a worker reads zero of zero, and closes nothing.
     pub used: f64,
-    /// What they can hold: each one's capacity less the headroom.
+    /// What they can hold: each one's limit less the headroom.
     pub ceiling: f64,
     /// The workers the load limit counts. Zero says its reports are stale, or
     /// that the encoders' pool holds no list with a worker.
