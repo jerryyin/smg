@@ -91,6 +91,7 @@ fn a_tenant_is_found_by_its_fingerprint_alone_among_the_most_ids() {
     let listed = |at: i32| {
         let entry = TenantSpec {
             max_priority: Some(at),
+            ..TenantSpec::default()
         };
         (format!("tenant-{at}"), entry)
     };

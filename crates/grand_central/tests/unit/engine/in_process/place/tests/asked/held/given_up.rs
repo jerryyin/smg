@@ -368,6 +368,7 @@ fn cutting() -> InProcess {
     document.bindings.insert(0, above);
     let highest = TenantSpec {
         max_priority: Some(TOP),
+        ..TenantSpec::default()
     };
     document.tenants.insert("*".to_owned(), highest);
     document.generation = 1;

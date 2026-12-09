@@ -116,6 +116,7 @@ async fn the_hosts_own_ticket_reads_a_band_cut_to_its_tenants_highest() {
     let mut document = admitting("enforce");
     let highest = TenantSpec {
         max_priority: Some(TOP),
+        ..TenantSpec::default()
     };
     document.tenants.insert("*".to_owned(), highest);
     document.generation = 1;

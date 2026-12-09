@@ -441,6 +441,7 @@ fn a_pair_handed_made_is_judged_in_its_band_as_cut_to_its_tenants_highest() {
     let mut document = admitting(presets, 1, load_limits);
     let highest = TenantSpec {
         max_priority: Some(-100),
+        ..TenantSpec::default()
     };
     document.tenants.insert("*".to_owned(), highest);
     let catalog = StageRegistry::builtin()

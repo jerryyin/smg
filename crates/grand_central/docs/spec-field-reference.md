@@ -33,6 +33,7 @@ In the tables, "Unset" means that the field has no default and is read as absent
 | Field | Type | Bounds | Default | Meaning |
 |---|---|---|---|---|
 | `headers` | list of strings | At most 256, unique, lower case; credential headers refused | `[]` | The request headers that a stage may read. |
+| `priority` | map | See below | See below | How a request states its priority: a header, and the table of the header's values. |
 | `block_size` | integer | 1 or above | Unset: the host's own | The token block size used to hash prefixes until a worker publishes its own. |
 | `boundaries` | list of integers | Each 1 or above, ascending | `[]` | The token positions the hash index and the prefix-hash ring key on. |
 | `max_block_hashes` | integer | 1 to 8190 | `256` | How many prefix block hashes a request carries into the view. |
@@ -40,6 +41,16 @@ In the tables, "Unset" means that the field has no default and is read as absent
 | `labels` | list of strings | At most 64, unique; each `key` or `key=value` | `[]` | The worker labels a stage may read. |
 | `zones` | list of strings | At most 256, unique; each not empty | `[]` | The zones a stage may tell apart. |
 | `runtimes` | list of strings | At most 64, unique; each not empty | `[]` | The runtime families a stage may tell apart. The key's first name, `engines`, is still read for one release. |
+
+### `view.priority`
+
+| Field | Type | Bounds | Default | Meaning |
+|---|---|---|---|---|
+| `header` | string | A header name by the rules of `view.headers`; credential headers refused | `x-smg-priority` | The request header that states a priority. |
+| `values` | map of string to integer | At most 64, none empty, each once; a value is read trimmed and with no regard to ASCII case | `system: 200`, `interactive: 100`, `default: 0`, `bulk: -100` | The header's values, each with the priority it states. A value that the table lacks states nothing. |
+| `default` | integer | A signed 32-bit integer | `0` | The priority of a request for which neither its header nor its tenant states one. |
+
+A request's priority is the first that is stated of three: its header's value through the table, its tenant's `priority`, the table's `default`.
 
 ## `index.<pattern>`
 
@@ -245,6 +256,7 @@ Two other fields named `enabled` stand as they were: the form `admission: { enab
 | Field | Type | Bounds | Default | Meaning |
 |---|---|---|---|---|
 | `max_priority` | integer | A signed 32-bit integer | Unset: no bound | The tenant's highest priority band: the engine cuts the band a request of the tenant states to it. |
+| `priority` | integer | At most the tenant's cap: the first written of its `max_priority`, that of the `"*"` entry and `view.priority.default` | Unset: that of the `"*"` entry | The priority of a request of the tenant whose header states none. |
 
 The key `"*"` is every request that no id names, and a request of no tenant too.
 

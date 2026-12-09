@@ -856,6 +856,46 @@ fn a_tenants_section_is_taken_by_a_host_that_states_tenants_and_bands() {
     assert_eq!(listing(1_025).validate_in(&stock(), &[]).err(), Some(over));
 }
 
+/// The entry for `id` states its priority at its cap.
+fn assert_priority_cap(mut spec: PolicySpec, id: &str) {
+    let host = stating();
+    let at_cap = spec.validate_in(&host, &[]).err();
+    #[cfg(feature = "in-process")]
+    assert_eq!(at_cap, None);
+    #[cfg(not(feature = "in-process"))]
+    assert!(matches!(at_cap, Some(SpecError::NotInBuild { path, .. }) if path == "tenants"));
+
+    let tenant = spec.tenants.get_mut(id).expect("the tenant");
+    let cap = tenant.priority.expect("a priority at the cap");
+    tenant.priority = Some(cap + 1);
+    let refused = spec.validate_in(&host, &[]).expect_err("one over the cap");
+    assert_eq!(refused.field_path(), format!("tenants.{id}.priority"));
+}
+
+#[test]
+fn a_tenants_own_cap_takes_its_priority_at_the_cap_and_refuses_one_over() {
+    let spec = bounding(
+        r#"{"acme":{"priority":5,"max_priority":5},"batch":{"priority":-8,"max_priority":-8},"*":{"priority":-4,"max_priority":-4}}"#,
+    );
+    for id in ["acme", "batch", "*"] {
+        assert_priority_cap(spec.clone(), id);
+    }
+}
+
+#[test]
+fn a_tenant_without_its_own_cap_takes_its_priority_up_to_the_wildcard_cap() {
+    let spec = bounding(r#"{"acme":{"priority":-4},"*":{"max_priority":-4}}"#);
+    assert_priority_cap(spec, "acme");
+}
+
+#[test]
+fn a_tenant_without_either_cap_takes_its_priority_up_to_the_table_default() {
+    let mut spec = bounding(r#"{"acme":{"priority":7},"*":{"priority":7}}"#);
+    spec.view.priority.default = 7;
+    assert_priority_cap(spec.clone(), "acme");
+    assert_priority_cap(spec, "*");
+}
+
 /// A test host none of whose requests is of a tenant but `acme`.
 struct AcmeAlone;
 

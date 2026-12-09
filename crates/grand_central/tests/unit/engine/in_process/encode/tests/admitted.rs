@@ -259,6 +259,7 @@ fn an_encode_request_handed_made_is_asked_in_its_band_as_cut() {
     let mut document = stock();
     let highest = TenantSpec {
         max_priority: Some(-100),
+        ..TenantSpec::default()
     };
     document.tenants.insert("*".to_owned(), highest);
     let host = admitting_under(document, 100, 100, 1.0);

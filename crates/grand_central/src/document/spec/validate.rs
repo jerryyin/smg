@@ -18,10 +18,11 @@ use self::{
 use super::{
     selector, Admission, Assignment, BindingSpec, Bounds, CanarySpec, HashDepth, HashDepths,
     HeaderMatch, IndexKind, IndexSpec, KeySourceSpec, NamedPlugin, Needs, OverloadSpec, Override,
-    PlanName, PluginFailure, PolicySpec, ProfileSpec, RoutingKeySpec, SessionsSpec, ShadowSpec,
-    SignalSpec, SpecError, ViewSpec, API_VERSION, DENIED_HEADERS, DENIED_KEY_HEADERS, KEY_BYTES,
-    MAX_BLOCK_HASHES, MAX_CLIENT_SOURCES, MAX_ENGINES, MAX_HEADERS, MAX_KEY_BYTES, MAX_KEY_SOURCES,
-    MAX_LABELS, MAX_SIGNALS, MAX_SIGNAL_NAME, MAX_SIGNAL_UNIT, MAX_ZONES, SIDES, STOCK,
+    PlanName, PluginFailure, PolicySpec, PrioritySpec, ProfileSpec, RoutingKeySpec, SessionsSpec,
+    ShadowSpec, SignalSpec, SpecError, ViewSpec, API_VERSION, DENIED_HEADERS, DENIED_KEY_HEADERS,
+    KEY_BYTES, MAX_BLOCK_HASHES, MAX_CLIENT_SOURCES, MAX_ENGINES, MAX_HEADERS, MAX_KEY_BYTES,
+    MAX_KEY_SOURCES, MAX_LABELS, MAX_PRIORITY_VALUES, MAX_SIGNALS, MAX_SIGNAL_NAME,
+    MAX_SIGNAL_UNIT, MAX_ZONES, SIDES, STOCK,
 };
 use crate::{
     document::spec::routing_key::{KeySources, ISSUED_BYTES},
@@ -183,6 +184,7 @@ fn check_view(view: &ViewSpec, denied: &[&str]) -> Result<(), SpecError> {
         check_header_name(header, format!("view.headers[{i}]"), denied)?;
     }
     check_unique(&view.headers, "view.headers")?;
+    check_priority(&view.priority, denied)?;
     at.nonzero("block_size", view.block_size)?;
     at.number(
         "max_report_age_ms",
@@ -231,6 +233,40 @@ fn check_view(view: &ViewSpec, denied: &[&str]) -> Result<(), SpecError> {
     // The list's key in a document: a document that wrote the key's first
     // name, `engines`, is refused by the key that took its place.
     check_list(&view.engines, "view.runtimes", MAX_ENGINES)
+}
+
+/// The checks of `view.priority`: a header name by the rules of
+/// `view.headers`, and at most [`MAX_PRIORITY_VALUES`] values, none empty
+/// and each once. A value is taken as a request's header is read: trimmed,
+/// and with no regard to ASCII case.
+fn check_priority(priority: &PrioritySpec, denied: &[&str]) -> Result<(), SpecError> {
+    check_header_name(&priority.header, "view.priority.header".to_owned(), denied)?;
+    let path = "view.priority.values";
+    if priority.values.len() > MAX_PRIORITY_VALUES {
+        return Err(SpecError::TooManyListed {
+            path,
+            count: priority.values.len(),
+            max: MAX_PRIORITY_VALUES,
+        });
+    }
+    let mut read = BTreeSet::new();
+    for value in priority.values.keys() {
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            return Err(SpecError::BadField {
+                path: path.to_owned(),
+                value: format!("{value:?}"),
+                reason: "a value of the header, of one character or more once trimmed",
+            });
+        }
+        if !read.insert(trimmed.to_ascii_lowercase()) {
+            return Err(SpecError::Duplicate {
+                path: path.to_owned(),
+                name: value.clone(),
+            });
+        }
+    }
+    Ok(())
 }
 
 /// A list the view declares: at most `max` entries, none empty, each once.
@@ -353,9 +389,12 @@ fn resolve_signals(signals: &BTreeMap<String, SignalSpec>) -> Arc<[SignalColumn]
         .collect()
 }
 
-/// The `tenants` section's checks, each refused by the path `tenants`: an
-/// id of at least one character, and at most [`super::MAX_TENANTS`] ids
-/// beside the key `"*"`. `told` says that the host states each request's
+/// The `tenants` section's checks. Two are refused by the path `tenants`:
+/// an id of at least one character, and at most [`super::MAX_TENANTS`] ids
+/// beside the key `"*"`. An entry's `priority` above its cap is refused by
+/// its own path. The cap is the first that is written of three: the
+/// entry's `max_priority`, that of the `"*"` entry, `view.priority.default`.
+/// `told` says that the host states each request's
 /// tenant and its band ([`Stated`]). A section that writes an entry is
 /// noted in `deferred` under any other host: there the engine would cut by
 /// a fact it is not told. It is noted in a build without the engine over
@@ -376,6 +415,20 @@ fn check_tenants(spec: &PolicySpec, told: bool, deferred: &mut Deferred) -> Resu
             count,
             max: super::MAX_TENANTS,
         });
+    }
+    let every_other = tenants
+        .get(super::EVERY_OTHER_TENANT)
+        .and_then(|tenant| tenant.max_priority)
+        .unwrap_or(spec.view.priority.default);
+    for (id, tenant) in tenants {
+        let cap = tenant.max_priority.unwrap_or(every_other);
+        if let Some(priority) = tenant.priority.filter(|priority| *priority > cap) {
+            return Err(At::new(format!("tenants.{id}")).bad(
+                "priority",
+                priority,
+                "at most the tenant's cap: the first written of its `max_priority`, that of `\"*\"` and `view.priority.default`",
+            ));
+        }
     }
     if !tenants.is_empty() && !(told && cfg!(feature = "in-process")) {
         deferred.note("tenants".to_owned(), "a tenant's highest band");

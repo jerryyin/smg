@@ -296,6 +296,7 @@ fn the_schema_names_every_section_and_refuses_unknown_properties() {
     let defs = schema["$defs"].as_object().expect("$defs");
     for name in [
         "ViewSpec",
+        "PrioritySpec",
         "IndexSpec",
         "PlansSpec",
         "ProfileSpec",
@@ -396,6 +397,7 @@ fn the_schema_names_every_section_and_refuses_unknown_properties() {
     assert_eq!(field("ViewSpec", "block_size")["minimum"], 1);
     assert_eq!(field("ViewSpec", "boundaries")["items"]["minimum"], 1);
     assert_eq!(field("ViewSpec", "headers")["maxItems"], MAX_HEADERS);
+    assert_eq!(field("PrioritySpec", "values")["maxProperties"], 64);
     assert_eq!(field("ViewSpec", "labels")["maxItems"], MAX_LABELS);
     assert_eq!(field("ViewSpec", "zones")["maxItems"], MAX_ZONES);
     assert_eq!(field("ViewSpec", "runtimes")["maxItems"], MAX_ENGINES);
@@ -430,13 +432,13 @@ fn the_schema_names_every_section_and_refuses_unknown_properties() {
         "^[a-z][a-z0-9_]{0,62}$"
     );
     // The ids of `tenants`: 1,024 at the most beside the key `"*"`, each
-    // of one character or more. An entry's one field is a band, and it is
-    // not required.
+    // of one character or more. Both bands of an entry are optional.
     let tenants = &root["properties"]["tenants"];
     assert_eq!(tenants["maxProperties"], 1_025);
     assert_eq!(tenants["propertyNames"]["minLength"], 1);
     assert_eq!(defs["TenantSpec"].get("required"), None);
     assert_eq!(field("TenantSpec", "max_priority")["format"], "int32");
+    assert_eq!(field("TenantSpec", "priority")["format"], "int32");
     // The ranges of an admission's fields, of a load limit's, of a
     // scheduler's, of a queue's and of a rate limit's. No field of an
     // admission, of a scheduler or of a queue is required where it is
@@ -533,7 +535,11 @@ fn the_schema_states_a_header_name_wherever_a_document_writes_one() {
             "{def}.{list}"
         );
     }
-    for (def, name) in [("HeaderMatch", "name"), ("KeySourceSpec", "header")] {
+    for (def, name) in [
+        ("HeaderMatch", "name"),
+        ("KeySourceSpec", "header"),
+        ("PrioritySpec", "header"),
+    ] {
         assert_eq!(
             property(&schema, def, name)["pattern"],
             HEADER_NAME,
