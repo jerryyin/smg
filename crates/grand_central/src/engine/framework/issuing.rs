@@ -388,6 +388,18 @@ impl Engine {
         held: Option<u32>,
     ) {
         let (worker, rank) = counted_on(target, side);
+        // A part that the send's request booked stands on its picked
+        // worker already: it moves among that worker's sends, and the
+        // worker's load does not move. The word of a booked part is asked
+        // behind the admissions' own word that one of them keeps a
+        // booking: under any other document the pick is not read for it.
+        if admitted.holds() {
+            if let Some(key) = stated.booked() {
+                if admitted.sent_booked(key, pool_of(side), (worker, rank)) {
+                    return;
+                }
+            }
+        }
         let part = super::admission::Part {
             tokens: lease.prompt_size(),
             uncached: 0,
@@ -401,14 +413,6 @@ impl Engine {
                 admitted.sent_left(worker, rank, part, held);
             }
             _ => admitted.sent(worker, rank, part),
-        }
-        // The word of a booked part is asked behind the admissions' own
-        // word that one of them keeps a booking: under any other document
-        // the pick is not read for it.
-        if admitted.holds() {
-            if let Some(key) = stated.booked() {
-                admitted.unbook(key, pool_of(side));
-            }
         }
     }
 

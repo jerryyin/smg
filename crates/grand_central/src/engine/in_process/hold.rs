@@ -235,7 +235,7 @@ pub(super) struct Booking<'m> {
 
 impl Drop for Booking<'_> {
     fn drop(&mut self) {
-        self.load_limits.unbook(self.part, self.pools);
+        self.load_limits.unbook(self.pools);
     }
 }
 
@@ -255,7 +255,7 @@ impl Booking<'_> {
     ///
     /// [`Targets::book`]: crate::engine::decision::Targets::book
     /// [`Admitted::books_to_send`]: crate::engine::framework::admission::Admitted::books_to_send
-    fn keep(mut self, own: Loaded<'_, '_>, later: u8, key: Key, decision: &mut Decision) {
+    fn keep(self, own: Loaded<'_, '_>, later: u8, key: Key, decision: &mut Decision) {
         // A side its sessions rule keeps from the profile is counted at
         // its dispatch, by the admissions' own count: a decode's too,
         // which no issue counted. Its pool books on to that dispatch,
@@ -281,20 +281,23 @@ impl Booking<'_> {
         let to_send = heard & DECODES & !later != 0;
         let admitted = own.document.spec.engine().admitted();
         if let (Decision::Pick(pick), Some(admitted)) = (decision, admitted) {
-            if heard != 0 && admitted.record(key, self.load_limits, self.part, heard) {
-                // The record's pools are its own from here.
-                self.pools &= !heard;
+            let picked = pick.targets.first().copied().filter(|_| heard != 0);
+            let kept = picked
+                .is_some_and(|on| admitted.record(key, self.load_limits, self.part, heard, &on));
+            if kept {
                 if !pick.targets.book() {
                     // A pick that takes no word tells no end: its record
-                    // goes, and the pools it kept end with it.
+                    // goes, and its part comes off its workers with it.
                     admitted.unbook(key, heard);
                 } else if to_send {
                     admitted.books_to_send(key);
                 }
             }
         }
-        // The pools no record keeps end at this value's drop: all of them
-        // where none is kept.
+        // The turn ends here on every pool, behind the part that the
+        // pick's workers took: the request is placed, or goes nowhere.
+        drop(self);
+        own.wake_owed(own.document);
     }
 
     /// [`Self::keep`] under a document that states a limit of tokens:
@@ -311,7 +314,7 @@ impl Booking<'_> {
     /// [`Admitted::record_charged`]: crate::engine::framework::admission::Admitted::record_charged
     /// [`Admitted::charged`]: crate::engine::framework::admission::Admitted::charged
     fn keep_charged(
-        mut self,
+        self,
         own: Loaded<'_, '_>,
         later: u8,
         key: Key,
@@ -336,23 +339,27 @@ impl Booking<'_> {
         let to_send = heard & DECODES & !later != 0;
         let admitted = own.document.spec.engine().admitted();
         if let (Decision::Pick(pick), Some(admitted)) = (decision, admitted) {
-            if heard == 0 {
+            let picked = pick.targets.first().copied().filter(|_| heard != 0);
+            let Some(on) = picked else {
                 // No pool books on: the word stands alone.
                 admitted.charged(key, charged);
-            } else if admitted.record_charged(key, (self.load_limits, self.part, heard), charged) {
-                // The record's pools are its own from here.
-                self.pools &= !heard;
+                drop(self);
+                return own.wake_owed(own.document);
+            };
+            if admitted.record_charged(key, (self.load_limits, self.part, heard, &on), charged) {
                 if !pick.targets.book() {
                     // A pick that takes no word tells no end: its record
-                    // goes, and the pools it kept end with it.
+                    // goes, and its part comes off its workers with it.
                     admitted.unbook(key, heard);
                 } else if to_send {
                     admitted.books_to_send(key);
                 }
             }
         }
-        // The pools no record keeps end at this value's drop: all of them
-        // where none is kept.
+        // The turn ends here on every pool, behind the part that the
+        // pick's workers took: the request is placed, or goes nowhere.
+        drop(self);
+        own.wake_owed(own.document);
     }
 
     /// Behind a pair's first decision and its issue: the booking is kept
@@ -878,7 +885,7 @@ fn step_as<'m>(
 #[inline(always)]
 fn judged(load_limits: &LoadLimits, part: impl Booked, pools: u8, keeps: bool) -> (bool, bool) {
     let booked = keeps && load_limits.book(part, pools);
-    (booked, booked || (!keeps && load_limits.fits(part, pools)))
+    (booked, booked || !keeps)
 }
 
 /// [`judged`] of the request of `facts` under an admission whose entries

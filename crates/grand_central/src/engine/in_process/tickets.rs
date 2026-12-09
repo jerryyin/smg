@@ -273,14 +273,15 @@ impl Room for LoadLimits {
         counted::<Looks>(self, part, pools, band)
     }
 
-    fn measure(&self, band: i32) -> Measure {
-        // The band's own ceiling, as a look judges a part under it: the
-        // level is zero where no entry reserves.
-        Self::measure(self, self.hold().entries.level_of(band))
+    /// No load limit sizes a request: a worker under its limit takes the
+    /// next request whatever its size. So every part leaves the same, and
+    /// the earliest candidate goes ([`Measure::NONE`]).
+    fn measure(&self, _: i32) -> Measure {
+        Measure::NONE
     }
 
-    fn unbook(&self, part: Part, pools: u8) {
-        Self::unbook(self, part, pools);
+    fn unbook(&self, _: Part, pools: u8) {
+        Self::unbook(self, pools);
     }
 
     fn unstaffed(&self) -> bool {
@@ -382,7 +383,7 @@ impl Room for Handed<'_> {
     }
 
     fn unbook(&self, part: Part, pools: u8) {
-        self.room.unbook(part, pools);
+        Room::unbook(self.room, part, pools);
     }
 
     fn unstaffed(&self) -> bool {
@@ -445,8 +446,8 @@ impl Judges for BooksHanded {
 struct LooksHanded;
 
 impl Judges for LooksHanded {
-    fn judge(load_limits: &LoadLimits, part: impl Booked, pools: u8) -> bool {
-        load_limits.candidate_handed(part, pools)
+    fn judge(load_limits: &LoadLimits, part: impl Booked, _: u8) -> bool {
+        load_limits.candidate_handed(part)
     }
 }
 
@@ -470,8 +471,8 @@ impl Judges for Books {
 struct Looks;
 
 impl Judges for Looks {
-    fn judge(load_limits: &LoadLimits, part: impl Booked, pools: u8) -> bool {
-        load_limits.candidate(part, pools)
+    fn judge(load_limits: &LoadLimits, part: impl Booked, _: u8) -> bool {
+        load_limits.candidate(part)
     }
 }
 

@@ -1726,6 +1726,30 @@ impl InProcess {
             admitted.swept(&self.clock, now);
         }
     }
+
+    /// Wakes the orders of tickets where a call of `document` owes it: a
+    /// turn ended at a pick or was given up, or a part came off a worker
+    /// that has room again, while a ticket waited. One test of the
+    /// admissions' word, in line behind each such call
+    /// ([`Admitted::takes_owed`]): under a document whose orders are owed
+    /// nothing it is all a request pays.
+    ///
+    /// [`Admitted::takes_owed`]: crate::engine::framework::admission::Admitted::takes_owed
+    #[inline(always)]
+    pub(super) fn wake_owed(&self, document: &super::document::InForce) {
+        let admitted = document.spec.engine().admitted();
+        if admitted.is_some_and(|admitted| admitted.takes_owed()) {
+            self.woken(document);
+        }
+    }
+
+    /// The wake that [`Self::wake_owed`] owes, out of line: each order of
+    /// tickets is woken on the load limits as they stand.
+    #[cold]
+    #[inline(never)]
+    fn woken(&self, document: &super::document::InForce) {
+        self.tickets.reported(document, Instant::now());
+    }
 }
 
 #[cfg(test)]

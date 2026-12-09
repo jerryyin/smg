@@ -665,45 +665,6 @@ impl LoadLimits {
         self.outs.as_deref()?.room.upgrade()
     }
 
-    /// What an arrival of `part` on the pools `pools` lacks on each load
-    /// limit, under the ceiling of a band of `level`: the load limit's use
-    /// and the part, less that ceiling, read as the booking's own rule
-    /// reads them ([`Self::book`]). A host that keeps to a share lacks by
-    /// the booking's two tests, and by the larger: what its other parts
-    /// stand over the share's bound ([`super::Hold::own_bound`]), and what
-    /// the room lacks for the part beside them. A request that large lets
-    /// both tests pass behind its end. At the whole share the second is
-    /// the larger. A part over a load limit's whole ceiling lacks what
-    /// stands over the reopen mark. A load limit that sizes no request
-    /// lacks nothing, whatever its use: it only gates.
-    fn lacks(&self, part: impl Booked, pools: u8) -> [f64; RULES] {
-        let mut lacks = [f64::NEG_INFINITY; RULES];
-        let shared = self.hold.share < 1.0;
-        let limits = self.rules.iter().zip(&self.sums);
-        for (lack, (rule, sums)) in lacks.iter_mut().zip(limits) {
-            if !sizes(rule) {
-                continue;
-            }
-            let asked = asks(rule, part, pools);
-            let added = self.added(rule) + self.added_left(rule);
-            let (held, whole, sent) = if shared {
-                sums.whole_and_sent()
-            } else {
-                let (held, whole) = sums.whole();
-                (held, whole, 0.0)
-            };
-            let ceiling = self.hold.entries.ceiling_of(part.level(), whole);
-            *lack = if asked > whole {
-                held + added - rule.reopen * ceiling
-            } else {
-                let room = ceiling - held;
-                let over_share = added - self.hold.own_bound(room, sent);
-                over_share.max(added + asked - room)
-            };
-        }
-        lacks
-    }
-
     /// What an arrival of `band` has to do behind the filing of its ticket,
     /// read with no lock: whether its own request may be listed where it
     /// takes its turn up, and whether a request stands listed that it may
@@ -753,29 +714,8 @@ impl LoadLimits {
         if !list.any_under(floor) {
             return None;
         }
-        let level = self.hold.entries.level_of(band);
-        let lacks = if self.sized() {
-            let part = Left(part);
-            self.lacks(Under { part, level }, pools)
-        } else {
-            self.lacks(Under { part, level }, pools)
-        };
-        let mut limits = self.rules.iter().zip(lacks);
-        if limits.any(|(rule, lack)| lack > 0.0 && !ends_free(rule)) {
-            return None;
-        }
-        let sized = self.sized();
-        let serves = |listed: Part, on: u8| {
-            let limits = self.rules.iter().zip(lacks);
-            limits.into_iter().all(|(rule, lack)| {
-                let frees = if sized {
-                    asks(rule, Left(listed), on)
-                } else {
-                    asks(rule, listed, on)
-                };
-                lack <= 0.0 || frees >= lack
-            })
-        };
+        // TEMP: every listed request serves until the look reads the worker.
+        let serves = |_: Part, _: u8| true;
         let out = list.put_out(floor, band, serves)?;
         if out.named.is_none() {
             self.counts.put_out(out.band, band);
