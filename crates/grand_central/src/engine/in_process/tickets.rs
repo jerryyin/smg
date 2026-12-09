@@ -16,6 +16,17 @@
 //! `smallest-first` gives them to the band's smallest ticket that fits
 //! ([`SmallestFirst`]).
 //!
+//! **A ticket's band is its queue's.** A request's own priority picks its
+//! queue and plays no part behind that. The file keeps a ticket under its
+//! queue's own priority ([`BandEntries::queue_of`]), and that value is the
+//! band of every key, order and pass here. So the tickets of one queue
+//! stand by arrival, whatever numbers their requests state, and the
+//! queue's `order` alone lets one pass another. The request's own number
+//! stays on the ticket for what is counted by it ([`Ticket::stated`]). A
+//! later document may move its queues: each waiting ticket is then filed
+//! under the queue that the later document gives its request's number
+//! ([`Tickets::applied`]).
+//!
 //! Under a controller the request's host is a gateway, and nobody waits on
 //! the ticket here. Its turn is listed for the gateway that holds it
 //! ([`Turned`]), and that gateway's session tells it. The gateway's own
@@ -132,8 +143,8 @@ pub(crate) trait Room {
     fn book(&self, part: Part, pools: u8, band: i32) -> bool;
     /// Whether `part` would stand booked on the load limits of `pools`
     /// now, with no sum written: the look that a turn takes at a ticket
-    /// which may pass an earlier one. `band` is the band of the part's
-    /// request, as [`Self::book`] reads it. Every room answers it itself:
+    /// which may pass an earlier one. `band` is the queue's priority,
+    /// as in [`Self::book`]. Every room answers for itself because
     /// a look that said no by default would turn `first-fit` into `fifo`
     /// with no word.
     fn candidate(&self, part: Part, pools: u8, band: i32) -> bool;
@@ -165,8 +176,8 @@ pub(crate) trait Room {
     fn entries(&self) -> &BandEntries {
         &BandEntries::NONE
     }
-    /// Counts one ticket of `band` that ended so, behind a wait of
-    /// `waited`.
+    /// Counts one ticket of a request of `band` that ended so, behind a
+    /// wait of `waited`.
     fn ended(&self, band: i32, end: TicketEnd, waited: Duration);
     /// Puts one placed request out for an arrival of `band` that takes a
     /// ticket, whose part `part` books the pools `pools`: whether one was
@@ -556,7 +567,9 @@ pub(crate) struct Asked<'a> {
     pub admission: &'a str,
     /// Its model.
     pub model: &'a str,
-    /// Its priority band.
+    /// Its priority band: the number its request states. The file keeps
+    /// its ticket under the band of its queue
+    /// ([`BandEntries::queue_of`]).
     pub band: i32,
     /// Its part of a load limit: the request and its prompt's tokens.
     pub part: Part,
@@ -974,7 +987,15 @@ enum Counts {
 struct Ticket {
     admission: Arc<str>,
     model: Arc<str>,
+    /// The band it is filed under: its queue's own priority, by the
+    /// document that filed it or that was applied last
+    /// ([`BandEntries::queue_of`]). Its key bears it, and its room is
+    /// asked by it.
     band: i32,
+    /// The band its request stated ([`Asked::band`]): its end is counted
+    /// by it, a list of placed requests takes it by it, and a later
+    /// document finds its queue by it.
+    stated: i32,
     part: Part,
     pools: u8,
     /// The gateway whose request holds it ([`Asked::gateway`]).
@@ -1038,7 +1059,7 @@ impl Ticket {
     /// line ([`Self::ended_else`]).
     fn ended(&self, room: &(impl Room + ?Sized), end: TicketEnd, until: Instant) {
         if self.counts == Counts::End {
-            room.ended(self.band, end, self.waited(until));
+            room.ended(self.stated, end, self.waited(until));
         } else {
             self.ended_else(room, end, until);
         }
@@ -1057,9 +1078,9 @@ impl Ticket {
     #[inline(never)]
     fn ended_else(&self, room: &(impl Room + ?Sized), end: TicketEnd, until: Instant) {
         if self.counts == Counts::Aged {
-            room.ended(self.band, self.counted_as(end), self.waited(until));
+            room.ended(self.stated, self.counted_as(end), self.waited(until));
         } else if self.counts == Counts::Listed {
-            room.ended(self.band, end, self.waited(until));
+            room.ended(self.stated, end, self.waited(until));
         }
     }
 
@@ -1070,7 +1091,7 @@ impl Ticket {
     /// line ([`Self::taken_up_else`]).
     fn taken_up(&self, room: &(impl Room + ?Sized), until: Instant, seed: u64) {
         if self.counts == Counts::End {
-            room.ended(self.band, TicketEnd::Turn, self.waited(until));
+            room.ended(self.stated, TicketEnd::Turn, self.waited(until));
         } else {
             self.taken_up_else(room, until, seed);
         }
@@ -1088,7 +1109,7 @@ impl Ticket {
     fn taken_up_else(&self, room: &(impl Room + ?Sized), until: Instant, seed: u64) {
         self.ended_else(room, TicketEnd::Turn, until);
         if self.counts == Counts::Listed {
-            room.took_turn(self.part, self.pools, self.band, seed);
+            room.took_turn(self.part, self.pools, self.stated, seed);
         }
     }
 
@@ -1125,8 +1146,9 @@ enum OfEntry {
 }
 
 impl Held {
-    /// What `entries` say of the next ticket of `band`, where `held` is
-    /// the waiting tickets of their admission.
+    /// What the entry `own` says of the next ticket of its bands, where
+    /// `held` is the waiting tickets of its admission. With no entry, the
+    /// band is unnamed.
     ///
     /// An entry's cap bounds the tickets that wait in its own bands, over
     /// every model. They are counted here, off the orders, and the file
@@ -1135,15 +1157,27 @@ impl Held {
     /// Where fewer tickets wait over every band, none is counted.
     ///
     /// So the entries of the document that decides count every ticket on
-    /// file by its band, whichever document filed it. A later document
-    /// whose queues give other entries, or move a band to another one, puts
-    /// no ticket out.
+    /// file by its band, which is its queue's priority under that
+    /// document: a later document's push files each waiting ticket under
+    /// its own queues ([`Tickets::applied`]), under one hold of the file's
+    /// lock with its store ([`Tickets::pushing`]). A later document whose
+    /// queues give other entries, or move a band to another one, puts no
+    /// ticket out.
     ///
-    /// Out of line: a document whose queues give no entry runs none of it.
+    /// `own` is the entry that names the number the request states, where
+    /// one does. The ask's own body finds it ([`BandEntries::of_band`]),
+    /// and reads its queue's own priority off it, the entry's last band:
+    /// one walk finds the entry and the queue. Found here, the queue came
+    /// back as a third value of the answer, which took the answer out of
+    /// the two registers it comes back in: a filing under an entry paid 15
+    /// instructions for that, counted with Callgrind.
+    ///
+    /// Out of line: a document of one plain queue runs none of it
+    /// ([`BandEntries::plain`]).
     #[cold]
     #[inline(never)]
-    fn of_entry(held: Option<&Self>, band: i32, entries: &BandEntries) -> OfEntry {
-        let Some(own) = entries.of_band(band) else {
+    fn of_entry(held: Option<&Self>, own: Option<&BandTerms>) -> OfEntry {
+        let Some(own) = own else {
             return OfEntry::Unnamed;
         };
         let cap = usize::from(own.queue_size);
@@ -1455,8 +1489,8 @@ impl File {
     /// ([`Self::wake`]): `lent` is that document's number.
     ///
     /// It answers what the arrival reads of the file behind that pass:
-    /// what the entry of its band says of its ticket
-    /// ([`Held::of_entry`]), whether the admission's queue stands full at
+    /// what `own`, the entry of its band, says of its ticket
+    /// ([`Held::of_entry`]), whether the scheduler's waiting tickets reach
     /// `cap`, and the order's first ticket. The arrival read them ahead of
     /// the pass. A second read in the arrival's own road takes the file's
     /// two lookups out of line there, and a ticket's issue paid 44
@@ -1469,10 +1503,10 @@ impl File {
         room: &dyn Room,
         (lent, cap): (u64, u16),
         now: Instant,
+        own: Option<&BandTerms>,
     ) -> (OfEntry, bool, Option<(Reverse<i32>, u64)>) {
-        let entries = room.entries();
         let Some(held) = self.held.get_mut(asked.admission) else {
-            return (Held::of_entry(None, asked.band, entries), false, None);
+            return (Held::of_entry(None, own), false, None);
         };
         // One lookup of the order serves the pass and the read behind it.
         let mut first = None;
@@ -1484,16 +1518,13 @@ impl File {
             first = order.first().copied();
         }
         let full = held.waiting >= u32::from(cap);
-        (
-            Held::of_entry(Some(&*held), asked.band, entries),
-            full,
-            first,
-        )
+        (Held::of_entry(Some(&*held), own), full, first)
     }
 
     /// Whether the arrival whose ticket `id` the file just filed looks for
     /// a request to put out ([`Tickets::sought`]), under `entries`: its
-    /// part, the pools it books and its band where it does. `listed` and
+    /// part, the pools it books and the band its request stated where it
+    /// does ([`Ticket::stated`]). `listed` and
     /// `looks` are its room's two words of it ([`Room::sought`]). Under
     /// `listed` the ticket counts its end from here on as one that tells
     /// its room of its turn's take-up ([`Counts::Listed`]).
@@ -1505,6 +1536,12 @@ impl File {
     /// `starvation_threshold_ms` ([`Self::starved`]). Room that opens goes
     /// to that ticket first, whatever the arrival's band, so an arrival
     /// puts nobody out behind it.
+    ///
+    /// It looks only where the document that filed its ticket is the one
+    /// the file stands under ([`Ticket::under`]). `entries` are that
+    /// document's, and a ticket's key is its queue's priority: behind a
+    /// later document's push the tickets stand under that document's
+    /// queues, and a range of `entries` would miss a starved one.
     ///
     /// The file's two maps of orders are read here by the calls that a
     /// turn's pass reads them by. The ask is the one caller of their shared
@@ -1533,6 +1570,13 @@ impl File {
         if ticket.stands != Stands::Waiting {
             return None;
         }
+        // The entries are those of the document that filed the ticket. A
+        // push since may have moved the file's tickets to other queues,
+        // and a document ahead of its own push has moved none yet: under
+        // either the entries' ranges are not the file's keys.
+        if ticket.under != self.under {
+            return None;
+        }
         let held = self.held.get_mut(&*ticket.admission)?;
         let order = held.orders.get_mut(&*ticket.model)?;
         if order.first() != Some(&(Reverse(ticket.band), id)) {
@@ -1547,7 +1591,9 @@ impl File {
             let starved = Starved::of((highest, now, threshold));
             first.is_some_and(|first| starved.at(first.issued))
         });
-        (!starved).then_some((ticket.part, ticket.pools, ticket.band))
+        // The room puts a request out for the arrival by the band its
+        // request stated: what the room counts by.
+        (!starved).then_some((ticket.part, ticket.pools, ticket.stated))
     }
 
     /// What goes ahead of an order's own turns under a document whose
@@ -1818,9 +1864,10 @@ impl File {
 
     /// What follows a filing under a document one of whose entries says
     /// `tenant-fair` or `smallest-first` ([`BandEntries::own_filing`]):
-    /// the ticket `id` that `asked` just filed joins its tenant's line in
-    /// its order's rings ([`Order::join_line`]), where its own band's
-    /// entry says `tenant-fair`. Where that entry says `smallest-first`,
+    /// the ticket `id` that `asked` just filed under `band`, its queue's
+    /// own priority, joins its tenant's line in its order's rings
+    /// ([`Order::join_line`]), where that band's entry says
+    /// `tenant-fair`. Where that entry says `smallest-first`,
     /// it is filed by its size ([`Self::files_by_size`]). Then the
     /// filing's pass runs ([`Self::fits_behind`]). All under the filing's
     /// own hold of the file's lock ([`Tickets::admit`]): the ticket waits
@@ -1839,17 +1886,24 @@ impl File {
     /// the test of the band's own entry stands here.
     #[cold]
     #[inline(never)]
-    fn lines_up(&mut self, id: u64, asked: &Asked<'_>, room: &dyn Room, lent: u64, now: Instant) {
-        let by = room.entries().order_of(asked.band).0;
+    fn lines_up(
+        &mut self,
+        (id, band): (u64, i32),
+        asked: &Asked<'_>,
+        room: &dyn Room,
+        lent: u64,
+        now: Instant,
+    ) {
+        let by = room.entries().order_of(band).0;
         if by == QueueOrder::TenantFair {
             let held = self.held.get_mut(asked.admission);
             if let Some(order) = held.and_then(|held| held.orders.get_mut(asked.model)) {
-                order.join_line(&(Reverse(asked.band), id), asked.tenant);
+                order.join_line(&(Reverse(band), id), asked.tenant);
             }
         } else if by == QueueOrder::SmallestFirst {
-            self.files_by_size(id, asked, now);
+            self.files_by_size((id, band), asked, now);
         }
-        self.fits_behind(asked, room, lent, now);
+        self.fits_behind(asked, band, room, lent, now);
     }
 
     /// [`Self::chosen`] over the order that the ticket of `asked` just
@@ -1861,14 +1915,22 @@ impl File {
     /// behind no starved one. Its request reads the ticket, and then that
     /// turn.
     ///
-    /// A look at the new part comes first: a ticket that would not fit
-    /// asks no pass. On the room of the document in force alone, as an
-    /// order is woken ([`Self::wake`]): `lent` is the number of the
-    /// document that lends `room`.
+    /// A look at the new part comes first, under `band`, the band the
+    /// ticket was filed under: a ticket that would not fit asks no pass.
+    /// On the room of the document in force alone, as an order is woken
+    /// ([`Self::wake`]): `lent` is the number of the document that lends
+    /// `room`.
     #[cold]
     #[inline(never)]
-    fn fits_behind(&mut self, asked: &Asked<'_>, room: &dyn Room, lent: u64, now: Instant) {
-        if lent != self.under || !room.candidate(asked.part, asked.pools, asked.band) {
+    fn fits_behind(
+        &mut self,
+        asked: &Asked<'_>,
+        band: i32,
+        room: &dyn Room,
+        lent: u64,
+        now: Instant,
+    ) {
+        if lent != self.under || !room.candidate(asked.part, asked.pools, band) {
             return;
         }
         let Some(held) = self.held.get_mut(asked.admission) else {
@@ -1882,8 +1944,9 @@ impl File {
         room.waits(!order.is_empty());
     }
 
-    /// Files the ticket of number `id` that `asked` just filed by its
-    /// size, for its filing under `smallest-first` ([`Self::lines_up`]):
+    /// Files the ticket of number `id` that `asked` just filed under
+    /// `band` by its size, for its filing under `smallest-first`
+    /// ([`Self::lines_up`]):
     /// one insert into its model's second order ([`Order::sized`]), under
     /// the hold of its filing. The pass reads it there.
     ///
@@ -1911,55 +1974,18 @@ impl File {
     /// A call of its own, out of line: the filing of a ticket under
     /// `tenant-fair` runs none of this body.
     #[inline(never)]
-    fn files_by_size(&mut self, id: u64, asked: &Asked<'_>, now: Instant) {
+    fn files_by_size(&mut self, (id, band): (u64, i32), asked: &Asked<'_>, now: Instant) {
         let held = self.held.get_mut(asked.admission);
         let Some(order) = held.and_then(|held| held.orders.get_mut(asked.model)) else {
             return;
         };
-        let key = (Reverse(asked.band), id);
+        let key = (Reverse(band), id);
         if !order.any_behind(&key) {
             order.sized(key, asked.part);
         }
         // The new ticket's issue is `now`, its filing's: only a later
         // issue just ahead of it looks its record up.
         let ahead = order.ahead_of(&key).and_then(|at| self.tickets.get(&at.1));
-        if let Some(later) = ahead.map(|ticket| ticket.issued).filter(|&at| at > now) {
-            if let Some(ticket) = self.tickets.get_mut(&id) {
-                ticket.issued = later;
-            }
-        }
-    }
-
-    /// Raises the issue of the ticket of number `id`, which `asked` just
-    /// filed under a later document ahead of that document's push
-    /// ([`Tickets::admit`]): to the issue of the ticket just ahead of it
-    /// in its band, where that is later than `now`, its filing's, and the
-    /// order keeps tickets by size.
-    ///
-    /// Such a request files under its own entries. Where they do not say
-    /// `smallest-first`, no filing by size raises its ticket's issue
-    /// ([`Self::files_by_size`]), and until the push a pass by size on the
-    /// rooms in force asks the band's earliest ticket for every age behind
-    /// it ([`Self::pass`]). This is that filing's raise, for a ticket that
-    /// is not filed by size: no ticket behind one that waits by size
-    /// waited longer, across a push too. Its deadline does not read its
-    /// issue, and stands.
-    ///
-    /// Out of line and cold: a request of the document in force runs none
-    /// of it. It looks the order up as a filing by size does, by the
-    /// lookups that change it: a second call of the lookups that
-    /// [`Tickets::admit`] makes took those out of line there, and every
-    /// filing paid 46 instructions for it, counted with Callgrind.
-    #[cold]
-    #[inline(never)]
-    fn files_behind(&mut self, id: u64, asked: &Asked<'_>, now: Instant) {
-        let held = self.held.get_mut(asked.admission);
-        let order = held.and_then(|held| held.orders.get_mut(asked.model));
-        let Some(order) = order.filter(|order| order.keeps_by_size()) else {
-            return;
-        };
-        let ahead = order.ahead_of(&(Reverse(asked.band), id));
-        let ahead = ahead.and_then(|at| self.tickets.get(&at.1));
         if let Some(later) = ahead.map(|ticket| ticket.issued).filter(|&at| at > now) {
             if let Some(ticket) = self.tickets.get_mut(&id) {
                 ticket.issued = later;
@@ -2116,7 +2142,7 @@ impl File {
         let Some(room) = rooms.room(&ticket.admission, &ticket.model, ticket.pools) else {
             if ticket.counts != Counts::Nothing {
                 let (end, waited) = (ticket.counted_as(end), ticket.waited(until));
-                rooms.unheld(&ticket.admission, ticket.band, end, waited);
+                rooms.unheld(&ticket.admission, ticket.stated, end, waited);
             }
             return;
         };
@@ -2326,6 +2352,40 @@ pub(crate) struct Tickets {
     pub(super) tries: Tries,
 }
 
+/// The hold of a file's lock under which a later document is put in force
+/// ([`Tickets::pushing`]): the document's store and its push stand under
+/// one hold.
+#[derive(Debug)]
+pub(crate) struct Pushing<'a>(MutexGuard<'a, File>);
+
+impl Pushing<'_> {
+    /// Tells the rooms of `rooms`, the later document's, that a ticket
+    /// waits: each room that holds the request of a waiting ticket
+    /// ([`Room::waits`]). The engine says it ahead of that document's
+    /// store. A later document's room hears of no waiting ticket until
+    /// its push, and a request that fits such a room takes no lock of the
+    /// file: it would pass the tickets that wait. Told first, that request
+    /// goes the file's road, waits for the push, and is judged behind the
+    /// turns the push gives.
+    pub(crate) fn tells(&self, rooms: &impl Rooms) {
+        for ticket in self.0.tickets.values() {
+            if ticket.stands != Stands::Waiting {
+                continue;
+            }
+            let room = rooms.room(&ticket.admission, &ticket.model, ticket.pools);
+            if let Some(room) = room.filter(|room| room.holds(ticket.stated)) {
+                room.waits(true);
+            }
+        }
+    }
+
+    /// The later document is stored: the push ([`Tickets::applied`]), under
+    /// the hold taken ahead of that store. The lock is let go behind it.
+    pub(crate) fn applied(mut self, rooms: &impl Rooms, now: Instant) {
+        Tickets::applied(&mut self.0, rooms, now);
+    }
+}
+
 impl Tickets {
     /// A file that holds no ticket, under the document that lends
     /// `rooms`: its engine's first ([`File::under`]). It draws where its
@@ -2375,7 +2435,7 @@ impl Tickets {
     /// the request is a new arrival. A ticket that another gateway holds
     /// is read as one on file no more, and stands.
     ///
-    /// A new arrival passes where no ticket of its band or a higher one
+    /// A new arrival passes where no ticket of its queue or a higher one
     /// waits and it fits. It takes a ticket otherwise, up to the
     /// admission's cap and ahead of the close. Its ticket waits the
     /// admission's longest wait, or the wait its request states is left
@@ -2444,6 +2504,9 @@ impl Tickets {
         rooms: &impl Rooms,
         now: Instant,
     ) -> Admitted {
+        // A case's step runs here, ahead of the file's lock.
+        #[cfg(test)]
+        tests::run_at_the_file();
         let mut locked = self.file.lock();
         let file = &mut *locked;
         if rooms.number() < file.under {
@@ -2531,7 +2594,19 @@ impl Tickets {
         // entry's cap refused alone, with room left in the admission's.
         let mut band_alone = false;
         let entries = room.entries();
-        if !entries.is_empty() {
+        // The band the request's ticket is filed under, and stands in its
+        // order by: its queue's own priority. The request's number picks
+        // its queue and plays no part behind that. A table of one plain
+        // queue says that priority itself ([`BandEntries::only`]), behind
+        // the one byte's test that a table of no entry paid. Under any
+        // other table the entry that names the number is its queue's, and
+        // the entry's last band is that priority: one walk finds the
+        // entry and the queue. The table says the queue of a number that
+        // no entry names ([`BandEntries::queue_of`]).
+        let mut band = entries.only();
+        if !entries.plain() {
+            let own = entries.of_band(asked.band);
+            band = own.map_or_else(|| entries.queue_of(asked.band), |own| own.bands.1);
             // The tickets that an entry has tried first go ahead of a new
             // arrival too, where a ticket waits: out of line, and none of
             // it under a document whose entries do not age. That pass
@@ -2547,11 +2622,11 @@ impl Tickets {
                     .map(|((admission, _), (model, _))| (Arc::clone(admission), Arc::clone(model)));
                 (on_file, order_on_file) = (None, None);
                 let lent = (rooms.number(), terms.queue_size);
-                let (of_entry, filled, heads) = file.starved_ahead(asked, room, lent, now);
+                let (of_entry, filled, heads) = file.starved_ahead(asked, room, lent, now, own);
                 (full, first) = (filled, heads);
                 of_entry
             } else {
-                Held::of_entry(on_file.map(|(_, held)| held), asked.band, entries)
+                Held::of_entry(on_file.map(|(_, held)| held), own)
             };
             match of_entry {
                 OfEntry::Unnamed => {}
@@ -2566,14 +2641,14 @@ impl Tickets {
         }
         // A kept number stands where its order has it: behind a higher
         // band, and behind an older number of its own.
-        let ahead = first.is_some_and(|(Reverse(band), id)| match kept {
-            Some(kept) => (Reverse(band), id) < (Reverse(asked.band), kept),
-            None => band >= asked.band,
+        let ahead = first.is_some_and(|(Reverse(stands), id)| match kept {
+            Some(kept) => (Reverse(stands), id) < (Reverse(band), kept),
+            None => stands >= band,
         });
         // The word first: a report that opens room behind the test below
         // reads it and wakes the order.
         room.waits(true);
-        if !ahead && room.book(asked.part, asked.pools, asked.band) {
+        if !ahead && room.book(asked.part, asked.pools, band) {
             room.waits(first.is_some());
             return Admitted::Arrived {
                 booked: Some((asked.part, asked.pools)),
@@ -2613,7 +2688,7 @@ impl Tickets {
         held.orders
             .entry(Arc::clone(&model))
             .or_default()
-            .join((Reverse(asked.band), id), asked);
+            .join((Reverse(band), id), asked);
         let wait = asked
             .wait_left
             .map_or(terms.queue_timeout, |left| left.min(terms.queue_timeout));
@@ -2629,7 +2704,8 @@ impl Tickets {
             Ticket {
                 admission,
                 model,
-                band: asked.band,
+                band,
+                stated: asked.band,
                 part: asked.part,
                 pools: asked.pools,
                 gateway: asked.gateway,
@@ -2648,29 +2724,23 @@ impl Tickets {
         // document's filing reads it where it read the order's word, and
         // nothing more.
         //
-        // A request that a later document lends files here ahead of that
-        // document's push ([`Self::applied`]), by its own entries. Where
-        // they do not say `smallest-first`, no row below raises its
-        // ticket's issue, and until the push a pass by size on the rooms
-        // in force asks the band's earliest ticket for every age behind it
-        // ([`File::pass`]). So its issue is raised here, as a filing under
-        // the word raises it ([`File::files_behind`]): one compare for a
-        // request of the document in force.
-        if rooms.number() != file.under {
-            file.files_behind(id, asked, now);
-        }
+        // The engine holds the file from a later document's store to its
+        // push ([`Self::pushing`]). So no request of that document files
+        // here ahead of the push, beside tickets that stand under the
+        // earlier document's queues, and the filing has no row for one.
         if entries.files_apart() {
             if entries.puts_out() {
-                return self.sought_behind(locked, asked, room, rooms.number(), now, (id, wait));
+                let filed = (id, band, wait);
+                return self.sought_behind(locked, asked, room, rooms.number(), now, filed);
             }
             // The filing's pass, under this hold. Where an entry says
             // `tenant-fair` or `smallest-first`, the ticket joins its
             // tenant's line or is filed by its size ahead of that pass, in
             // a call of its own: the pass finds it there.
             if entries.own_filing() {
-                file.lines_up(id, asked, room, rooms.number(), now);
+                file.lines_up((id, band), asked, room, rooms.number(), now);
             } else {
-                file.fits_behind(asked, room, rooms.number(), now);
+                file.fits_behind(asked, band, room, rooms.number(), now);
             }
         }
         Admitted::Held {
@@ -2688,7 +2758,8 @@ impl Tickets {
     /// put out, with the lock let go ([`Self::sought`]). An arrival with
     /// that right states no ticket: an ask that keeps a number an older
     /// leader minted looks for nobody. The answer is the ticket, as the
-    /// ask's own is: `wait` is its longest wait.
+    /// ask's own is: `band` is the band it was filed under, its queue's
+    /// own priority, and `wait` its longest wait.
     ///
     /// Out of line and cold: a document whose entries state no such right
     /// runs none of it, and the ask keeps its own text beside one byte's
@@ -2704,16 +2775,16 @@ impl Tickets {
         room: &dyn Room,
         lent: u64,
         now: Instant,
-        (id, wait): (u64, Duration),
+        (id, band, wait): (u64, i32, Duration),
     ) -> Admitted {
         if room.entries().chooses() {
             // The ticket's line or its filing by size first, as its band's
             // order says.
-            locked.lines_up(id, asked, room, lent, now);
+            locked.lines_up((id, band), asked, room, lent, now);
         }
         drop(locked);
         if asked.ticket.is_none() {
-            self.sought(id, room, asked.band, now);
+            self.sought(id, room, band, now);
         }
         Admitted::Held {
             id,
@@ -3139,7 +3210,7 @@ impl Tickets {
                 Some(room) => ticket.ended(room, TicketEnd::Closed, now),
                 None if ticket.counts != Counts::Nothing => {
                     let waited = ticket.waited(now);
-                    rooms.unheld(&ticket.admission, ticket.band, TicketEnd::Closed, waited);
+                    rooms.unheld(&ticket.admission, ticket.stated, TicketEnd::Closed, waited);
                 }
                 None => {}
             }
@@ -3169,9 +3240,28 @@ impl Tickets {
         first.then_some(ended)
     }
 
+    /// Takes the file's lock for a later document's push ([`Pushing`]). The
+    /// engine takes it ahead of that document's store, tells that
+    /// document's rooms that tickets wait ([`Pushing::tells`]), and says
+    /// the push under the same hold ([`Pushing::applied`]).
+    ///
+    /// A ticket stands under its queue's priority, by the document the
+    /// file stands under. So between a document's store and the push that
+    /// files the standing tickets under its queues, no request of that
+    /// document files a ticket and no order is woken: a call that takes
+    /// the file's lock there waits for the push. A request that fits a
+    /// room of which no ticket waits takes no lock of the file, and waits
+    /// for nothing.
+    pub(crate) fn pushing(&self) -> Pushing<'_> {
+        Pushing(self.file.lock())
+    }
+
     /// A later document is in force. A ticket keeps its place where that
-    /// document's admission of its name still holds its band for its model,
-    /// and the later load limits decide its turn. Those load limits count
+    /// document's admission of its name still holds the band its request
+    /// stated for its model, and the later load limits decide its turn.
+    /// Where that document gives the band another queue, a ticket that
+    /// waits is filed under that queue, by its arrival
+    /// ([`Order::refiled`]). Those load limits count
     /// no worker until a request asks a list of the model: one such ticket
     /// a pass of the load limits takes its turn with nothing booked, and
     /// its request has the list asked ([`Room::unlisted`]). Any other
@@ -3186,34 +3276,47 @@ impl Tickets {
     /// here, as a turn, under its admission's name ([`Rooms::unheld`]):
     /// that document's step of the name does not decide its request, and
     /// an ask that hands the ticket back later counts none. So is the end
-    /// of a ticket whose turn stood and whose band the later document
-    /// holds no more: as aged, where that turn came to it starved
+    /// of a ticket whose turn stood and whose request's band the later
+    /// document holds no more. A starved turn is counted as aged
     /// ([`Ticket::counted_as`]).
     ///
-    /// A ticket that keeps its place reads the later room's word of its
-    /// band ([`Room::sought`]): whether its request may be listed where it
+    /// Where a ticket keeps its place, [`Room::sought`] reads its request's
+    /// stated band to tell whether the request may be listed when it
     /// takes the turn up ([`Counts::Listed`]). The document that filed the
     /// ticket may have said otherwise. A ticket whose turn came to it
     /// starved keeps its own word, and so does one that counts nothing.
-    pub(crate) fn applied(&self, rooms: &impl Rooms, now: Instant) {
-        let mut file = self.file.lock();
-        let file = &mut *file;
+    ///
+    /// `file` stands under the hold of its lock that the caller took ahead
+    /// of the document's store ([`Self::pushing`]).
+    fn applied(file: &mut File, rooms: &impl Rooms, now: Instant) {
         file.under = file.under.max(rooms.number());
         for (&id, ticket) in &mut file.tickets {
             if ticket.stands == Stands::Closed {
                 continue;
             }
             let room = rooms.room(&ticket.admission, &ticket.model, ticket.pools);
-            if let Some(room) = room.filter(|room| room.holds(ticket.band)) {
+            if let Some(room) = room.filter(|room| room.holds(ticket.stated)) {
                 if matches!(ticket.counts, Counts::End | Counts::Listed) {
-                    let (listed, _) = room.sought(ticket.band);
+                    let (listed, _) = room.sought(ticket.stated);
                     ticket.counts = if listed { Counts::Listed } else { Counts::End };
+                }
+                // The later document may give the request's number another
+                // queue: a ticket that waits is filed under that one, and
+                // stands there by its arrival.
+                let queue = room.entries().queue_of(ticket.stated);
+                if queue != ticket.band && ticket.stands == Stands::Waiting {
+                    let held = file.held.get_mut(&*ticket.admission);
+                    let order = held.and_then(|held| held.orders.get_mut(&*ticket.model));
+                    if let Some(order) = order {
+                        order.refiled(&(Reverse(ticket.band), id), ticket, queue);
+                    }
+                    ticket.band = queue;
                 }
                 continue;
             }
             if ticket.counts != Counts::Nothing {
                 let (end, waited) = (ticket.counted_as(TicketEnd::Turn), ticket.waited(now));
-                rooms.unheld(&ticket.admission, ticket.band, end, waited);
+                rooms.unheld(&ticket.admission, ticket.stated, end, waited);
                 ticket.counts = Counts::Nothing;
             }
             if ticket.stands == Stands::Waiting {
@@ -3523,4 +3626,4 @@ fn once_more(ask: impl Fn() -> bool) {
 
 #[cfg(test)]
 #[path = "../../../tests/unit/engine/in_process/tickets/tests.rs"]
-mod tests;
+pub(super) mod tests;

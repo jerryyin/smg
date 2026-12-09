@@ -1349,7 +1349,7 @@ fn judging_each_request() -> PolicySpec {
             "load_limits":[{"pool":"prefill","used":{"sent.requests":1},
                 "capacity_per_worker":64}],
             "scheduler":{"retry_after_s":{"min":3,"max":3},
-                "queues":[{"priority":{"max":0},"size":8,"timeout_ms":60000}]}}},
+                "queues":[{"priority":0,"size":8,"timeout_ms":60000}]}}},
         "bindings":[{"match":{"model":"*"},"plan":"epd",
             "profiles":{"encode":"p","prefill":"p","decode":"p"},
             "admission":"batch"}]}"#;
@@ -2531,7 +2531,7 @@ fn keeping_decode_spec(wait_ms: u32) -> PolicySpec {
                 "load_limits":[{{"pool":"decode","used":{{"sent.requests":1}},
                     "capacity_per_worker":1}}],
                 "scheduler":{{"mode":"enforce","retry_after_s":{{"min":3,"max":3}},
-                    "queues":[{{"priority":{{"max":0}},"size":1,"timeout_ms":{wait_ms}}}]}}}}}},
+                    "queues":[{{"priority":0,"size":1,"timeout_ms":{wait_ms}}}]}}}}}},
             "bindings":[{{"match":{{"model":"*"}},"plan":"pd-pair",
                 "profiles":{{"prefill":"p","decode":"p"}},"admission":"batch",
                 "sessions":{{"sticky_header":"{SESSION_HEADER}","inflight_cap":65535,
