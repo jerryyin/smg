@@ -115,7 +115,7 @@ fn a_limit_goes_on_at_its_place_under_its_admissions_name() {
     ];
     next.limit("budget", kept, [0]);
     next.limit("other", vec![requests(3)], [1]);
-    next.succeed(&standing);
+    next.succeed_limits(&standing, 0);
     assert_eq!(
         counted(&next, "budget"),
         [(3, 1, 0), (0, 0, 0), (0, 0, 0)],

@@ -31,15 +31,21 @@ use super::{admitting, counted, pool, side, stock, Open};
 use crate::{
     document::spec::{Admission, AppliedSpec, BindingAdmission, FilterSpec, PolicySpec},
     engine::{
-        framework::{AloneAsks, InTheWay, Place, ADMISSIONS},
+        decision::Targets,
+        framework::{AloneAsks, InTheWay, Picker, Place, TieBand, ADMISSIONS},
         in_process::{
-            document::SingleFirst, lists::PublishedList, task::tests::MODEL, InProcess, WorkerLists,
+            document::SingleFirst,
+            lists::PublishedList,
+            membership::tests::{handed, registry},
+            task::tests::MODEL,
+            InProcess, WorkerLists,
         },
-        view::Phase,
+        view::{Candidate, Phase, RequestFacts},
         PairAdmission, PairLists, PartnerClasses, PlaceRequest, Prompt, Unplaced,
     },
-    stages::registry::StageRegistry,
-    tracking::lease::Side,
+    policies::random::Random,
+    stages::{registry::StageRegistry, Lifecycle},
+    tracking::lease::{Membership, Side},
 };
 
 mod amount;
@@ -607,6 +613,93 @@ fn a_pushed_amount_pays_no_time_its_counter_idled_ahead_of_the_push() {
             limits_of(engine),
             [([counted + 1, 1, 0], held)],
             "{tenant:?} under {pushed}: one request a minute behind the push"
+        );
+    }
+}
+
+/// How long [`SlowAtTheList`] takes over the word of the workers that
+/// stand.
+const LIST_WORD: Duration = Duration::from_millis(20);
+
+/// A picker of a host's own build, the stock random pick, that takes
+/// [`LIST_WORD`] over the word of the workers that stand.
+#[derive(Debug)]
+struct SlowAtTheList;
+
+impl Lifecycle for SlowAtTheList {
+    fn on_membership(&self, change: &Membership<'_>) {
+        if matches!(change, Membership::Snapshot(_)) {
+            thread::sleep(LIST_WORD);
+        }
+    }
+}
+
+impl Picker for SlowAtTheList {
+    fn name(&self) -> &'static str {
+        "slow-at-the-list"
+    }
+
+    fn pick(
+        &self,
+        facts: &RequestFacts<'_>,
+        candidates: &[Candidate],
+        kept: &[u32],
+        scores: &[f32],
+        band: TieBand,
+        out: &mut Targets,
+    ) {
+        Random.pick(facts, candidates, kept, scores, band, out);
+    }
+}
+
+/// A push settles its limits behind the last word it tells a stage: the
+/// time a stage takes over a word is paid by the standing amounts. Here
+/// three requests are spent of an amount that fills them again in ten
+/// milliseconds, and the pushed document, of one request a minute, builds
+/// a picker that takes twenty over the word of the workers that stand.
+/// The first request under the pushed document finds its counter full.
+#[test]
+fn a_push_settles_its_limits_behind_its_last_word_to_a_stage() {
+    for tenant in [None, Some("a")] {
+        let standing = json!([{ "requests_per_minute": 18_000 }]);
+        let engine = hosted(&limiting(stock("round_robin"), 1, standing));
+        engine.set_registry(handed(&registry(2)));
+        let list = pool(2);
+        let members = PublishedList::new(Arc::clone(&list));
+        let place = || {
+            let request = asked(tenant, 0, WorkerLists::Single(members.lent()));
+            engine.place(&request).map(drop)
+        };
+
+        let mut catalog = StageRegistry::builtin()
+            .stating_tenants()
+            .stating_priorities();
+        let make = || -> Box<dyn Picker> { Box::new(SlowAtTheList) };
+        catalog
+            .picker("slow-at-the-list", make)
+            .expect("a free name");
+        let pushed = json!([{ "requests_per_minute": 1 }]);
+        let mut narrower = limiting(stock("round_robin"), 2, pushed);
+        for profile in narrower.profiles.values_mut() {
+            profile.pick = "slow-at-the-list".into();
+        }
+        let narrower = AppliedSpec::validate_in(&narrower, &catalog, &[]);
+        let narrower = narrower.expect("the stages hold the picker");
+
+        for _ in 0..3 {
+            assert_eq!(place(), Ok(()));
+        }
+        engine
+            .apply(narrower)
+            .expect("a number above the standing one");
+        assert_eq!(
+            place(),
+            Ok(()),
+            "{tenant:?}: the standing amount paid the stage's word"
+        );
+        assert!(
+            place().is_err(),
+            "{tenant:?}: one request a minute behind the push"
         );
     }
 }

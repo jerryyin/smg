@@ -1616,19 +1616,23 @@ impl InProcess {
                 self.word_caught(|| new.membership_stages_at(&joined, &|| 0));
             });
         }
-        // The standing document's limits settle their counters ahead of
-        // the take-over: its amounts pay the time a counter idled under
-        // it, and the next document's amounts pay the time behind this
-        // instant alone. A limit that takes a copy of its counters takes
-        // them settled.
-        if standing.charges {
-            if let Some(admitted) = standing.spec.engine().admitted() {
-                admitted.settle(&self.clock, Instant::now());
-            }
-        }
         next.spec.engine().succeed(standing.spec.engine());
         if let Some(ids) = &ids {
             self.told(&new, &Membership::Snapshot(ids));
+        }
+        // The limits take over here, behind the last word this call tells
+        // a stage, and each standing limit settles its counters first:
+        // the standing amounts pay the time a counter idled under them,
+        // the stages' words above too, and the next document's amounts
+        // pay the time behind this instant alone. A limit that takes a
+        // copy of its counters takes them settled. What stands between
+        // this step and the store is the engine's own work.
+        let engine = next.spec.engine();
+        if standing.charges {
+            let stood = standing.spec.engine().admitted();
+            if let (Some(own), Some(stood)) = (engine.admitted(), stood) {
+                own.succeed_limits(stood, self.clock.micros(Instant::now()));
+            }
         }
         let (number, words) = (next.applied, next.words());
         // A standing document that holds requests issues no decode side
@@ -1652,7 +1656,6 @@ impl InProcess {
         // ([`Engine::succeed_again`]). A count kept is the standing one
         // itself: it heard each of those words.
         let list = ids.as_deref().map(Membership::Snapshot);
-        let engine = next.spec.engine();
         engine.succeed_again(standing.spec.engine(), list.as_ref());
         // A host that asks a controller hears no load report under this
         // document either. The document is told ahead of its store, so no

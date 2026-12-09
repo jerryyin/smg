@@ -1153,12 +1153,14 @@ impl Limit {
     /// The upkeep's pass calls it, so the table holds the tenants whose
     /// budget is not full again and no others. The engine calls it too on
     /// a standing document's limit where the next document is applied,
-    /// ahead of the take-over ([`Self::succeed`]). A request still charged
+    /// right ahead of the limit's take-over ([`Self::succeed`]) and behind
+    /// the last word that the apply tells a stage. A request still charged
     /// under this limit behind that call is paid by these amounts as ever.
     /// A counter that nobody charges between the call and the swap is paid
-    /// that stretch by the next amounts: the rest of the apply, which
-    /// holds the take-over, a copy of the counters where a limit's output
-    /// budget comes or goes, and the word of the workers that stand.
+    /// that stretch by the next amounts. The stretch is the engine's own
+    /// work: the take-over of the document's limits, with a copy of the
+    /// counters where a limit's output budget comes or goes, and the
+    /// second take-over of the counts of sends under a load limit.
     pub(crate) fn settle(&self, now: u64) {
         match self.state.get().map(|state| &**state) {
             Some(State::Plain(counters)) => self.settle_in(counters, now),
