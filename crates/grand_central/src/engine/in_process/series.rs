@@ -151,8 +151,9 @@ impl InProcess {
     ///   or `past-bound`. A count goes on across an applied document, for
     ///   the limit at the same place of the admission's list. Where that
     ///   document turns the limit's budget of output tokens on or off,
-    ///   the limit's rows start from zero, as a new limit's do: each
-    ///   tenant keeps what it has spent, and no row goes down.
+    ///   the limit's rows start from zero, as a new limit's do, and a
+    ///   scrape reads that as a counter reset. Each tenant keeps what it
+    ///   has spent.
     ///
     ///   `amount` names the first amount that had no room for the
     ///   request, under `refused`: `requests`, `tokens` or

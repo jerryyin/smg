@@ -2199,9 +2199,9 @@ impl Admitted {
     /// Settles the counters of every limit at `now`, each by its limit's
     /// own amounts ([`Limit::settle`]). The engine calls it on the
     /// standing document's admissions where it applies the next document,
-    /// as its last step ahead of the swap: the next document's limits
-    /// take these counters over ([`Self::succeed`]), and their amounts
-    /// pay the time behind `now` alone.
+    /// ahead of the take-over: the next document's limits take these
+    /// counters over as they were settled ([`Self::succeed`]), and their
+    /// amounts pay the time behind `now` alone.
     pub(crate) fn settle(&self, clock: &DecisionClock, now: Instant) {
         let now_micros = clock.micros(now);
         for limited in &self.limited {

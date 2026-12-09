@@ -1855,14 +1855,14 @@ pub struct AdmissionRateLimit {
     #[schemars(extend("minimum" = 1, "maximum" = AdmissionRateLimit::MOST_BURST_SECONDS))]
     pub burst_s: u32,
     /// The amounts of their own that named tenants have under the limit,
-    /// by the tenant's id as the document's `tenants` lists it. Every
-    /// other tenant has the limit's own amounts.
+    /// by the tenant's id as the document's `tenants` lists it, never
+    /// `*`. Every other tenant has the limit's own amounts.
     #[serde(
         default,
         deserialize_with = "keyed_once",
         skip_serializing_if = "BTreeMap::is_empty"
     )]
-    #[schemars(extend("propertyNames" = { "minLength": 1 }))]
+    #[schemars(extend("propertyNames" = { "minLength": 1, "not": { "const": EVERY_OTHER_TENANT } }))]
     pub tenants: BTreeMap<String, TenantRateLimit>,
 }
 

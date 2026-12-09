@@ -459,6 +459,11 @@ fn the_schema_names_every_section_and_refuses_unknown_properties() {
             assert_eq!(field(def, amount)["minimum"], 1, "{def}.{amount}");
         }
     }
+    // A limit names a tenant by an id of one character at least, and never
+    // by `*`, which names no tenant there.
+    let named = field("AdmissionRateLimit", "tenants")["propertyNames"].clone();
+    assert_eq!(named["minLength"], 1);
+    assert_eq!(named["not"]["const"], "*");
     assert_eq!(field("AdmissionQueue", "timeout_ms")["minimum"], 1);
     assert_eq!(field("AdmissionQueue", "timeout_ms")["maximum"], 3_599_999);
     assert_eq!(field("AdmissionQueue", "size")["minimum"], 1);

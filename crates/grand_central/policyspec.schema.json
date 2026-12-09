@@ -1458,13 +1458,16 @@
           "maximum": 60
         },
         "tenants": {
-          "description": "The amounts of their own that named tenants have under the limit,\nby the tenant's id as the document's `tenants` lists it. Every\nother tenant has the limit's own amounts.",
+          "description": "The amounts of their own that named tenants have under the limit,\nby the tenant's id as the document's `tenants` lists it, never\n`*`. Every other tenant has the limit's own amounts.",
           "type": "object",
           "additionalProperties": {
             "$ref": "#/$defs/TenantRateLimit"
           },
           "propertyNames": {
-            "minLength": 1
+            "minLength": 1,
+            "not": {
+              "const": "*"
+            }
           }
         }
       },
